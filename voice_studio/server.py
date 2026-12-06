@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber
-from .engine import BaseEngine, FakeEngine, make_engine
+from .engine import BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
 
 log = logging.getLogger("voice_studio")
 WEB_DIR = Path(__file__).parent / "web"
@@ -109,6 +109,7 @@ class Store:
 class TTSRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_TEXT)
     voice_id: str
+    engine: str = Field(default="vieneu", pattern="^[a-z0-9]{1,20}$")
     temperature: float = Field(default=0.8, ge=0.3, le=1.2)
 
 
@@ -144,13 +145,53 @@ def read_ref_clip(data: bytes) -> tuple[np.ndarray, int]:
 
 
 def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[BaseEngine] = None,
-               transcriber: Optional[Transcriber] = None) -> FastAPI:
+               transcriber: Optional[Transcriber] = None, engines: Optional[dict[str, BaseEngine]] = None) -> FastAPI:
     store = Store(data_dir)
-    eng = engine or make_engine(os.getenv("VS_ENGINE", "vieneu"))
-    eng.data_dir = data_dir
+    if engines is None:
+        if isinstance(engine, FakeEngine):
+            engines = {"vieneu": engine, "qwen": FakeEngine("qwen", presets=False)}
+        elif engine is not None:
+            engines = {engine.key: engine}
+        else:
+            engines = make_engines(os.getenv("VS_ENGINE", "vieneu"))
+    eng = engines.get("vieneu") or next(iter(engines.values()))  # loads at start; others when picked
+    for e in engines.values():
+        e.data_dir = data_dir
+    fake = isinstance(eng, FakeEngine)
     ds = Dataset(data_dir / "dataset")
-    asr = transcriber or (FakeTranscriber() if isinstance(eng, FakeEngine) else Transcriber())
+    asr = transcriber or (FakeTranscriber() if fake else Transcriber())
+    ref_asr = asr if fake or transcriber else Transcriber(cpu_only=True)  # short clips: CPU, leaves the GPU to TTS
     importer = Importer(ds, asr)
+
+    def get_engine(key: str) -> BaseEngine:
+        if key not in engines:
+            raise HTTPException(404, "Không có mô hình này")
+        return engines[key]
+
+    def activate(e: BaseEngine) -> None:
+        """Start loading `e`. On a small GPU, first unload the other models living there."""
+        if not fake and cuda_available() and cuda_vram_gb() < 10:
+            for other in engines.values():
+                if other is not e and other.on_gpu():
+                    other.unload()
+        e.start()
+
+    def add_ref_text(vid: str, d: Path) -> Optional[str]:
+        """The words said in a voice's reference clip (for Qwen3); transcribed once, then kept."""
+        meta_f = d / "meta.json"
+        meta = json.loads(meta_f.read_text(encoding="utf-8"))
+        if meta.get("ref_text") or not ref_asr.available():
+            return meta.get("ref_text") or None
+        try:
+            text = ref_asr.transcribe_clip(d / "ref.wav")
+        except Exception as e:
+            log.warning("Could not transcribe the reference of %s: %s", vid, e)
+            return None
+        meta = json.loads(meta_f.read_text(encoding="utf-8"))
+        if text and not meta.get("ref_text"):
+            meta["ref_text"] = text[:500]
+            meta_f.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return meta.get("ref_text") or None
     token = token_for(password) if password else None
 
     @asynccontextmanager
@@ -173,7 +214,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
     def status() -> dict:
         return {
             "app": "voice-studio", "version": __version__, "engine": eng.name, "device": eng.device,
-            "state": eng.state, "error": eng.error, "queue": eng.queue_length(),
+            "state": eng.state, "error": eng.error, "queue": sum(x.queue_length() for x in engines.values()),
+            "engines": [e.info() for e in engines.values()],
             "auth_required": token is not None, "host": socket.gethostname(), "max_text": MAX_TEXT,
         }
 
@@ -186,13 +228,20 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(401, "Sai mật khẩu")
         return {"token": token}
 
+    @app.post("/api/engines/{key}/activate", dependencies=[Depends(auth)])
+    def engine_activate(key: str) -> dict:
+        e = get_engine(key)
+        activate(e)
+        return e.info()
+
     @app.get("/api/voices", dependencies=[Depends(auth)])
     def voices() -> dict:
         trained = [{k: v for k, v in t.items() if k != "path"} for t in eng.trained()]
         return {"presets": eng.presets(), "custom": store.list_voices(), "trained": trained}
 
     @app.post("/api/voices", dependencies=[Depends(auth)])
-    def add_voice(name: str = Form(..., min_length=1, max_length=60), file: UploadFile = File(...)) -> dict:
+    def add_voice(name: str = Form(..., min_length=1, max_length=60), file: UploadFile = File(...),
+                  ref_text: str = Form("", max_length=500)) -> dict:
         wav, sr = read_ref_clip(file.file.read())
         vid = new_id("v")
         d = store.voices / vid
@@ -207,7 +256,11 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(400, f"Không phân tích được giọng mẫu: {e}")
         meta = {"id": vid, "name": name.strip(), "kind": "custom", "duration": round(len(wav) / sr, 1),
                 "created": time.time(), "source": socket.gethostname()}
+        if ref_text.strip():
+            meta["ref_text"] = ref_text.strip()
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        if not meta.get("ref_text"):  # in the background, so saving the voice stays quick
+            threading.Thread(target=add_ref_text, args=(vid, d), daemon=True).start()
         return meta
 
     @app.delete("/api/voices/{vid}", dependencies=[Depends(auth)])
@@ -249,7 +302,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         wav, sr = read_ref_clip(ref)
         d.mkdir(parents=True, exist_ok=True)
         sf.write(d / "ref.wav", wav, sr, subtype="PCM_16")
-        clean = {k: meta[k] for k in ("id", "name", "duration", "created", "source") if k in meta}
+        clean = {k: meta[k] for k in ("id", "name", "duration", "created", "source", "ref_text") if k in meta}
         clean.update(kind="custom", name=str(clean.get("name", "Giọng nhập"))[:60])
         (d / "meta.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
         return {**clean, "imported": True}
@@ -259,7 +312,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         text = body.text.strip()
         if not text:
             raise HTTPException(400, "Văn bản trống")
-        preset, ref, trained, voice_name = None, None, None, body.voice_id
+        e = get_engine(body.engine)
+        preset, ref, ref_text, trained, voice_name = None, None, None, None, body.voice_id
         if body.voice_id.startswith("trained:"):
             trained = next((t for t in eng.trained() if t["id"] == body.voice_id), None)
             if trained is None:
@@ -271,19 +325,23 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             d = store.voice_dir(body.voice_id)
             ref = d / "ref.wav"
             voice_name = json.loads((d / "meta.json").read_text(encoding="utf-8")).get("name", body.voice_id)
+            if not e.supports_presets:  # Qwen3 clones closer with the reference transcript
+                ref_text = add_ref_text(body.voice_id, d)
+        activate(e)  # loads it if needed; on a 6 GB GPU also frees the other model
         t = time.time()
         try:
-            audio = eng.synthesize(text, preset=preset, ref_audio=ref, trained=trained, temperature=body.temperature)
+            audio = e.synthesize(text, preset=preset, ref_audio=ref, ref_text=ref_text, trained=trained,
+                                 temperature=body.temperature)
         except RuntimeError as e:
             raise HTTPException(503, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
         took = time.time() - t
         hid = new_id("h")
-        sf.write(store.hist_dir / f"{hid}.wav", audio, eng.sample_rate, subtype="PCM_16")
+        sf.write(store.hist_dir / f"{hid}.wav", audio, e.sample_rate, subtype="PCM_16")
         entry = {"id": hid, "text": text, "voice_id": body.voice_id, "voice": voice_name,
-                 "lang": lang_of(text), "duration": round(len(audio) / eng.sample_rate, 2),
-                 "took": round(took, 2), "engine": eng.name, "device": eng.device, "created": time.time()}
+                 "lang": lang_of(text), "duration": round(len(audio) / e.sample_rate, 2),
+                 "took": round(took, 2), "engine": e.name, "engine_id": e.key, "device": e.device, "created": time.time()}
         store.add_history(entry)
         return entry
 

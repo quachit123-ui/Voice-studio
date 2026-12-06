@@ -311,10 +311,12 @@ def _add_cuda_dll_dirs() -> None:
 class Transcriber:
     """faster-whisper, loaded on first use and unloaded when the import queue is empty."""
 
-    def __init__(self, model_name: Optional[str] = None) -> None:
+    def __init__(self, model_name: Optional[str] = None, cpu_only: bool = False) -> None:
         self.model_name = model_name or os.getenv("VS_ASR_MODEL", "large-v3-turbo")
+        self.cpu_only = cpu_only
         self.model = None
         self.device = ""
+        self._clip_lock = threading.Lock()
 
     def available(self) -> bool:
         return find_spec("faster_whisper") is not None
@@ -331,7 +333,7 @@ class Transcriber:
             gpus = ctranslate2.get_cuda_device_count()
         except Exception:
             gpus = 0
-        if gpus:
+        if gpus and not self.cpu_only:
             try:
                 self.model = WhisperModel(self.model_name, device="cuda", compute_type="float16")
                 self.device = "GPU"
@@ -349,6 +351,20 @@ class Transcriber:
     def unload(self) -> None:
         self.model = None
         gc.collect()
+
+    def transcribe_clip(self, path: Path) -> str:
+        """Text of a short reference clip (Qwen3 clones closer when it knows what was said).
+        Loads the model, transcribes, and lets it go again: this happens once per cloned voice."""
+        from faster_whisper.audio import decode_audio
+
+        with self._clip_lock:
+            self.load()
+            try:
+                segs, _info = self.model.transcribe(decode_audio(str(path), sampling_rate=16_000), beam_size=5,
+                                                    condition_on_previous_text=False)
+                return re.sub(r"\s+", " ", " ".join(s.text for s in segs)).strip()
+            finally:
+                self.unload()
 
     def run(self, path: Path, progress: Callable[[float, float], None]) -> tuple[np.ndarray, int, list[Word]]:
         from faster_whisper.audio import decode_audio
@@ -379,6 +395,9 @@ class FakeTranscriber(Transcriber):
 
     def available(self) -> bool:
         return True
+
+    def transcribe_clip(self, path: Path) -> str:
+        return "Lời mẫu nhận dạng tự động."
 
     def run(self, path, progress):
         try:
