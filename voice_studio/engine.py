@@ -306,6 +306,22 @@ class VieNeuEngine(BaseEngine):
         return np.asarray(self.tts.infer(text, **kw), dtype=np.float32)
 
 
+def local_snapshot(repo: str) -> str:
+    """Folder of a downloaded model. qwen-tts asks the Hub even when the files are cached, which
+    fails offline, so hand it the local folder instead."""
+    if Path(repo).is_dir():
+        return repo
+    from huggingface_hub import snapshot_download
+
+    try:
+        return snapshot_download(repo, local_files_only=True)
+    except Exception:
+        try:
+            return snapshot_download(repo)
+        except Exception as e:
+            raise RuntimeError(f"Chưa tải model {repo}. Chạy lại script cài đặt khi có mạng.") from e
+
+
 QWEN_LARGE = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
 QWEN_SMALL = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 
@@ -352,7 +368,8 @@ class QwenEngine(BaseEngine):
 
         self.repo, device, dtype = qwen_choice()
         self.name = "Qwen3-TTS " + ("1.7B" if "1.7B" in self.repo else "0.6B")
-        self.model = Qwen3TTSModel.from_pretrained(self.repo, device_map=device, dtype=getattr(torch, dtype))
+        self.model = Qwen3TTSModel.from_pretrained(local_snapshot(self.repo), device_map=device,
+                                                   dtype=getattr(torch, dtype))
         self.device = (("GPU · " + torch.cuda.get_device_name(0)) if device.startswith("cuda")
                        else "Apple GPU (MPS)" if device == "mps" else detect_device())
         self._prompts = {}

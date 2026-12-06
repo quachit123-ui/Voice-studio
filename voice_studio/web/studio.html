@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phòng thu giọng · Voice Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23e8402a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><span class="dot"></span>Voice Studio
+      <nav class="nav"><a href="./">Tạo giọng</a><a href="studio.html" aria-current="page">Phòng thu giọng</a></nav>
+    </div>
+    <div class="status"><span class="chip" id="micChip" hidden><span class="led"></span><span>Micro đang bật</span></span></div>
+  </header>
+</div>
+
+<main class="wrap band">
+  <h1>Phòng thu giọng</h1>
+  <p class="lede">Chuẩn bị 20–30 phút giọng của bạn để train giọng riêng. Thu từng câu ngay tại đây, hoặc nhập file ghi âm có sẵn để app tự cắt câu và nhận dạng chữ.</p>
+
+  <section class="panel sum" aria-label="Tiến độ">
+    <div class="sumhead">
+      <p class="big"><b id="sMin">0</b> phút <span class="meta">/ nên 20–30 phút</span></p>
+      <p class="meta" id="sLine">Chưa có câu nào</p>
+    </div>
+    <div class="meter" role="progressbar" aria-label="Tiến độ thu" aria-valuemin="0" aria-valuemax="30" aria-valuenow="0" id="sBar"><i></i></div>
+    <p class="meta" id="sLang"></p>
+    <details class="add trainbox">
+      <summary>Train khi đã đủ dữ liệu</summary>
+      <p class="hint">Trên máy có GPU NVIDIA, mở PowerShell trong thư mục voice-studio và chạy:</p>
+      <div class="row"><code id="trainCmd"></code><button type="button" class="ghost" id="copyCmd">Chép lệnh</button></div>
+      <p class="hint">Chỉ những câu đã thu và được đánh dấu “Dùng” mới được đưa vào train. Sửa hết các câu có dấu ⚠ trước khi train.</p>
+    </details>
+  </section>
+
+  <div class="grid studio">
+    <div class="left">
+      <div class="seg" role="tablist" id="modeTabs">
+        <button type="button" role="tab" data-m="rec" aria-selected="true">Thu âm</button>
+        <button type="button" role="tab" data-m="imp" aria-selected="false">Nhập file giọng</button>
+      </div>
+
+      <section class="panel" id="pRec" aria-label="Thu âm">
+        <details class="add" id="addTexts">
+          <summary>+ Thêm câu cần đọc</summary>
+          <label for="newTexts" class="hint">Dán danh sách câu, mỗi dòng một câu (3–15 giây khi đọc, khoảng 8–30 từ).</label>
+          <textarea id="newTexts" rows="6" placeholder="Hôm nay trời Hà Nội se lạnh, gió mùa đông bắc tràn về.&#10;The weather is lovely today, so let's take a walk."></textarea>
+          <button class="go small" type="button" id="addBtn">Thêm vào danh sách</button>
+        </details>
+
+        <div class="cur" id="cur">
+          <p class="meta" id="curN">Chưa có câu nào để thu</p>
+          <p class="curt" id="curT">Bấm “+ Thêm câu cần đọc” để dán danh sách câu của bạn.</p>
+          <div class="lvl" aria-hidden="true"><i id="lvl"></i></div>
+          <div class="row recrow">
+            <button class="ghost" type="button" id="prev" aria-label="Câu trước">←</button>
+            <button class="go" type="button" id="recBtn" disabled>● Thu câu này</button>
+            <button class="ghost" type="button" id="playCur" disabled>▶ Nghe lại</button>
+            <button class="ghost" type="button" id="next" aria-label="Câu tiếp">→</button>
+          </div>
+          <p class="hint" id="recMsg">Phím tắt: Space để thu / dừng, ← → để chuyển câu.</p>
+          <label class="hint autoadv"><input type="checkbox" id="autoNext" checked> Tự chuyển sang câu chưa thu sau khi lưu</label>
+        </div>
+        <p class="hint">Mẹo: phòng yên tĩnh, cùng một micro, cách miệng một gang tay, đọc tự nhiên như khi nói chuyện. Nên trộn câu tiếng Việt và tiếng Anh.</p>
+      </section>
+
+      <section class="panel" id="pImp" aria-label="Nhập file giọng" hidden>
+        <p class="lab">Nhập file ghi âm giọng của bạn</p>
+        <p class="hint">File dài bao nhiêu cũng được (MP3, WAV, M4A, FLAC…). App tự cắt thành câu 3–15 giây và nhận dạng chữ bằng Whisper, chạy offline. Chỉ một người nói, không nhạc nền.</p>
+        <div class="row">
+          <label class="go small btn" for="impFile" style="width:auto">Chọn file ghi âm…</label>
+          <input type="file" id="impFile" accept="audio/*,video/*,.m4a,.mp3,.wav,.flac,.ogg,.opus,.aac" multiple hidden>
+        </div>
+        <p class="hint" id="asrNote"></p>
+        <ul class="jobs" id="jobs"></ul>
+        <p class="hint">Sau khi nhập, hãy nghe lại và sửa chữ ở danh sách bên cạnh: chữ phải khớp đúng từng từ đã nói. Câu có số cần sửa thành chữ, ví dụ “25” thành “hai mươi lăm”.</p>
+      </section>
+      <p class="toast" id="toast" role="status"></p>
+    </div>
+
+    <section class="panel" aria-label="Danh sách câu">
+      <p class="lab">Danh sách câu <span id="lcount"></span></p>
+      <div class="seg" role="tablist" id="filt">
+        <button type="button" role="tab" data-f="all" aria-selected="true">Tất cả</button>
+        <button type="button" role="tab" data-f="review" aria-selected="false">Cần xem</button>
+        <button type="button" role="tab" data-f="todo" aria-selected="false">Chưa thu</button>
+      </div>
+      <input type="search" id="lsearch" placeholder="Tìm câu…" aria-label="Tìm câu">
+      <ol class="clips" id="clips"></ol>
+    </section>
+  </div>
+
+  <footer>Voice Studio · Dữ liệu lưu trong thư mục <code id="dsPath">data/dataset</code> trên máy này.</footer>
+</main>
+
+<div class="login" id="login" hidden>
+  <div class="panel">
+    <h2>Cần đăng nhập</h2>
+    <p class="hint">Voice Studio trên máy này đang bật mật khẩu. Hãy đăng nhập ở trang chính rồi quay lại.</p>
+    <a class="go" href="./">Đến trang đăng nhập</a>
+  </div>
+</div>
+
+<script src="studio.js"></script>
+</body>
+</html>

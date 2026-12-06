@@ -10,7 +10,9 @@
 <body>
 <div class="wrap">
   <header class="top">
-    <div class="brand"><span class="dot"></span>Voice Studio</div>
+    <div class="brand"><span class="dot"></span>Voice Studio
+      <nav class="nav"><a href="./" aria-current="page">Tạo giọng</a><a href="studio.html">Phòng thu giọng</a></nav>
+    </div>
     <div class="status">
       <span class="chip" id="stState"><span class="led"></span><span>Đang kết nối…</span></span>
       <span class="chip" id="stDevice">Thiết bị <b>…</b></span>
@@ -26,6 +28,14 @@
   <div class="grid">
     <div class="left">
       <section class="panel" aria-label="Văn bản">
+        <div class="modelbar">
+          <span class="lab" id="engLab">Mô hình đọc</span>
+          <div class="seg model" role="radiogroup" aria-labelledby="engLab" id="engSeg">
+            <button type="button" role="radio" data-e="vieneu" aria-checked="true"><b>VieNeu</b><small>Tiếng Việt</small></button>
+            <button type="button" role="radio" data-e="qwen" aria-checked="false"><b>Qwen3</b><small>Tiếng Anh</small></button>
+          </div>
+          <span class="meta" id="engState"></span>
+        </div>
         <p class="lab"><label for="txt">Văn bản cần đọc</label><span id="count">0 / 3000</span></p>
         <textarea id="txt" maxlength="3000" placeholder="Nhập văn bản cần đọc…"></textarea>
         <div class="presets">Thử nhanh:
@@ -77,7 +87,12 @@
         <summary>+ Clone giọng mới</summary>
         <label for="vname" class="hint">Tên giọng</label>
         <input type="text" id="vname" maxlength="60" placeholder="Ví dụ: Giọng của tôi">
-        <p class="hint">Giọng mẫu 3–8 giây, một người nói, không nhạc nền. Đọc tự nhiên đúng kiểu bạn muốn máy nói.</p>
+        <span class="hint" id="cengLab">Giọng mẫu dành cho</span>
+        <div class="seg model" role="radiogroup" aria-labelledby="cengLab" id="cengSeg">
+          <button type="button" role="radio" data-ce="vieneu" aria-checked="true"><b>VieNeu</b><small>Tiếng Việt</small></button>
+          <button type="button" role="radio" data-ce="qwen" aria-checked="false"><b>Qwen3</b><small>Tiếng Anh</small></button>
+        </div>
+        <p class="hint" id="cloneHint">Đọc tiếng Việt 3–8 giây, một người nói, không nhạc nền, đúng kiểu giọng bạn muốn máy nói.</p>
         <div class="row">
           <button class="ghost" type="button" id="rec">● Thu âm</button>
           <label class="ghost btn" for="vfile">Chọn file…</label>
@@ -85,6 +100,11 @@
         </div>
         <p class="hint" id="recInfo"></p>
         <audio id="refPreview" controls hidden></audio>
+        <div id="refTextBox" hidden>
+          <label for="vreftext" class="hint">Lời đọc trong đoạn mẫu (không bắt buộc)</label>
+          <input type="text" id="vreftext" maxlength="500" placeholder="Gõ đúng câu bạn đã đọc, hoặc để trống">
+          <p class="hint">Qwen3 clone giống hơn khi biết đúng lời trong đoạn mẫu. Để trống thì app tự nhận dạng bằng Whisper.</p>
+        </div>
         <button class="go small" type="button" id="vadd" disabled>Phân tích và lưu giọng</button>
       </details>
 

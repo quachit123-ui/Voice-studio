@@ -241,25 +241,27 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
 
     @app.post("/api/voices", dependencies=[Depends(auth)])
     def add_voice(name: str = Form(..., min_length=1, max_length=60), file: UploadFile = File(...),
-                  ref_text: str = Form("", max_length=500)) -> dict:
+                  ref_text: str = Form("", max_length=500),
+                  engine: str = Form("vieneu", pattern="^[a-z0-9]{1,20}$")) -> dict:
+        target = get_engine(engine)
         wav, sr = read_ref_clip(file.file.read())
         vid = new_id("v")
         d = store.voices / vid
         d.mkdir(parents=True)
         sf.write(d / "ref.wav", wav, sr, subtype="PCM_16")
         try:
-            eng.enroll(d / "ref.wav")
+            target.enroll(d / "ref.wav")
         except Exception as e:
             for f in d.iterdir():
                 f.unlink()
             d.rmdir()
             raise HTTPException(400, f"Không phân tích được giọng mẫu: {e}")
         meta = {"id": vid, "name": name.strip(), "kind": "custom", "duration": round(len(wav) / sr, 1),
-                "created": time.time(), "source": socket.gethostname()}
+                "created": time.time(), "source": socket.gethostname(), "engine": target.key}
         if ref_text.strip():
             meta["ref_text"] = ref_text.strip()
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        if not meta.get("ref_text"):  # in the background, so saving the voice stays quick
+        if not meta.get("ref_text") and not target.supports_presets:  # Qwen3: in the background
             threading.Thread(target=add_ref_text, args=(vid, d), daemon=True).start()
         return meta
 
@@ -302,7 +304,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         wav, sr = read_ref_clip(ref)
         d.mkdir(parents=True, exist_ok=True)
         sf.write(d / "ref.wav", wav, sr, subtype="PCM_16")
-        clean = {k: meta[k] for k in ("id", "name", "duration", "created", "source", "ref_text") if k in meta}
+        clean = {k: meta[k] for k in ("id", "name", "duration", "created", "source", "ref_text", "engine") if k in meta}
         clean.update(kind="custom", name=str(clean.get("name", "Giọng nhập"))[:60])
         (d / "meta.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
         return {**clean, "imported": True}

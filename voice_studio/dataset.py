@@ -181,7 +181,8 @@ class Dataset:
                 if not text.strip():
                     raise ValueError("Câu không được để trống")
                 it["text"] = text.strip()[:MAX_TEXT]
-                it["review"] = ""  # the person has read and fixed it
+                if it.get("source") != "rec":  # transcript notes are settled; a recording-level note is not
+                    it["review"] = ""
             if use is not None:
                 it["use"] = bool(use)
             self._save()
@@ -287,6 +288,9 @@ def clip_text(words: list[Word]) -> str:
 def review_note(words: list[Word], text: str) -> str:
     if re.search(r"\d", text):
         return "Có chữ số: sửa thành chữ đúng như đã đọc (ví dụ 25 → hai mươi lăm)"
+    unsure = [w.text.strip() for w in words if w.prob < 0.4]
+    if unsure:
+        return "Có từ nghe chưa rõ (" + ", ".join(unsure[:3]) + "): nghe lại và sửa chữ nếu sai"
     if words and sum(w.prob for w in words) / len(words) < 0.75:
         return "Nhận dạng chưa chắc chắn: nghe lại và sửa chữ nếu sai"
     return ""

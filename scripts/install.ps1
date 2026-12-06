@@ -20,17 +20,21 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 
 if ($gpu) {
     Write-Host "Cai ban GPU (PyTorch CUDA, tai khoang 3 GB)..."
-    uv sync --python 3.12 --extra cuda
+    if (Test-Path "tools\VieNeu-TTS\finetune") {
+        uv sync --python 3.12 --extra cuda --extra finetune  # giu lai cong cu train da cai
+    } else {
+        uv sync --python 3.12 --extra cuda
+    }
 } else {
     Write-Host "Khong thay GPU NVIDIA, cai ban CPU..."
     uv sync --python 3.12
 }
 
-Write-Host "Tai model VieNeu-TTS (khoang 600 MB, chi tai mot lan)..."
-uv run python -c "from vieneu import Vieneu; Vieneu().infer('Xin chao.'); print('Model OK')"
+Write-Host "Tai model: VieNeu (tieng Viet), Qwen3-TTS (tieng Anh), Whisper (nhan dang chu)..."
+uv run --no-sync python -m voice_studio.setup_models
 
 if ($gpu) {
-    uv run python -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
+    uv run --no-sync python -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
 }
 
 Write-Host ""

@@ -20,6 +20,7 @@ const store = {
 const st = {
   token: store.get('token', ''), status: null, presets: [], custom: [], trained: [], hist: [],
   voice: store.get('voice', null), tab: store.get('tab', 'custom'), busy: false,
+  engine: store.get('engine', 'vieneu'), cloneEngine: store.get('engine', 'vieneu'),
   take: null, buffers: new Map(), refBlob: null
 };
 const audio = new Audio();
@@ -64,49 +65,98 @@ async function pollStatus() {
   try {
     const s = await getJSON('/api/status');
     const first = !st.status || st.status.state !== s.state;
+    const prevEng = engInfo();
     st.status = s;
+    const e = engInfo() || { state: s.state, name: s.engine, device: s.device, error: s.error };
     const chip = $('stState');
-    chip.className = 'chip ' + (s.state === 'ready' ? 'ok' : s.state === 'error' ? 'err' : 'load');
-    chip.lastElementChild.textContent = s.state === 'ready' ? (s.queue ? `Đang bận · ${s.queue} lượt` : 'Sẵn sàng · offline')
-      : s.state === 'error' ? 'Model lỗi' : 'Đang nạp model…';
-    chip.title = s.error || s.engine;
-    $('stDevice').innerHTML = 'Thiết bị <b>' + esc(s.device) + '</b>';
+    chip.className = 'chip ' + (e.state === 'ready' ? 'ok' : e.state === 'error' ? 'err' : 'load');
+    chip.lastElementChild.textContent = e.state === 'ready' ? (s.queue ? `Đang bận · ${s.queue} lượt` : 'Sẵn sàng · offline')
+      : e.state === 'error' ? 'Model lỗi' : `Đang nạp ${shortName(e)}…`;
+    chip.title = e.error || e.name;
+    $('stDevice').innerHTML = 'Thiết bị <b>' + esc(e.device || s.device || '…') + '</b>';
     $('stHost').innerHTML = 'Máy <b>' + esc(s.host) + '</b>';
-    if (s.state === 'error') toast('Không nạp được model: ' + s.error);
+    renderEngState();
+    if (e.state === 'error' && prevEng?.state !== 'error') toast(`Không nạp được ${e.name}: ${e.error}`);
+    if (e.state === 'idle' && !st.busy) activateEngine();
     if (first && s.state === 'ready') await loadVoices();
     updateGo();
     if (s.auth_required && !st.token) showLogin();
   } catch (e) {
     $('stState').className = 'chip err'; $('stState').lastElementChild.textContent = 'Mất kết nối';
   }
-  setTimeout(pollStatus, st.status?.state === 'ready' && !st.busy ? 5000 : 1500);
+  setTimeout(pollStatus, engInfo()?.state === 'ready' && !st.busy ? 5000 : 1500);
 }
+
+// ---------- engine switch: VieNeu (Vietnamese) / Qwen3 (English) ----------
+const ENG_LABEL = { vieneu: 'VieNeu', qwen: 'Qwen3' };
+function engInfo(id = st.engine) { return st.status?.engines?.find(x => x.id === id); }
+function shortName(e) { return ENG_LABEL[e.id] || e.name || 'model'; }
+function engSupportsPresets() { return engInfo()?.presets !== false && st.engine !== 'qwen'; }
+let activating = false;
+async function activateEngine() {
+  if (activating) return; activating = true;
+  try { await api(`/api/engines/${st.engine}/activate`, { method: 'POST' }); } catch (err) { toast(err.message); }
+  finally { activating = false; }
+}
+function renderEngState() {
+  for (const b of $('engSeg').children) b.setAttribute('aria-checked', b.dataset.e === st.engine);
+  const e = engInfo();
+  $('engState').textContent = !e ? '' : e.state === 'ready' ? `${e.name} · ${e.device}`
+    : e.state === 'loading' ? `Đang nạp ${e.name}… (lần đầu có thể mất 1–2 phút)` : e.state === 'error' ? 'Lỗi: ' + e.error : '';
+  $('engState').className = 'meta' + (e?.state === 'error' ? ' warn' : '');
+  for (const b of $('tabs').children) b.hidden = !engSupportsPresets() && b.dataset.t !== 'custom';
+}
+function setCloneEngine(id) {
+  st.cloneEngine = id;
+  for (const b of $('cengSeg').children) b.setAttribute('aria-checked', b.dataset.ce === id);
+  $('refTextBox').hidden = id !== 'qwen';
+  $('cloneHint').textContent = id === 'qwen'
+    ? 'Đọc tiếng Anh 5–10 giây, một người nói, không nhạc nền, đúng kiểu giọng bạn muốn máy nói.'
+    : 'Đọc tiếng Việt 3–8 giây, một người nói, không nhạc nền, đúng kiểu giọng bạn muốn máy nói.';
+}
+$('engSeg').addEventListener('click', e => {
+  const b = e.target.closest('[data-e]'); if (!b || b.dataset.e === st.engine) return;
+  st.engine = b.dataset.e; store.set('engine', st.engine);
+  if (!engSupportsPresets()) st.tab = 'custom';
+  setCloneEngine(st.engine); pickVisibleVoice();
+  if (engSupportsPresets() && !st.custom.length && st.tab === 'custom') st.tab = 'preset'; renderEngState(); renderVoices(); updCount();
+  activateEngine().then(pollStatus);
+});
+$('cengSeg').addEventListener('click', e => { const b = e.target.closest('[data-ce]'); if (b) setCloneEngine(b.dataset.ce); });
 
 // ---------- voices ----------
 async function loadVoices() {
   const j = await getJSON('/api/voices');
-  st.presets = j.presets; st.custom = j.custom; st.trained = j.trained || [];
-  const all = [...st.trained.filter(v => v.usable), ...st.custom, ...st.presets];
-  if (!all.find(v => v.id === st.voice)) st.voice = (all[0] || {}).id || null;
-  if (!st.custom.length && st.tab === 'custom' && st.presets.length) st.tab = 'preset';
+  st.presets = j.presets; st.allCustom = j.custom; st.trained = j.trained || [];
+  pickVisibleVoice();
+  if (!st.custom.length && st.tab === 'custom' && st.presets.length && engSupportsPresets()) st.tab = 'preset';
   renderVoices();
+}
+// Each engine shows the voices cloned for it (voices from before the switch existed show in both).
+function pickVisibleVoice() {
+  st.custom = (st.allCustom || []).filter(v => !v.engine || v.engine === st.engine);
+  const all = engSupportsPresets() ? [...st.trained.filter(v => v.usable), ...st.custom, ...st.presets] : st.custom;
+  if (!all.find(v => v.id === st.voice)) st.voice = (all[0] || {}).id || null;
 }
 function renderVoices() {
   for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.t === st.tab);
   const q = $('vsearch').value.trim().toLowerCase();
   const list = (st.tab === 'custom' ? st.custom : st.tab === 'trained' ? st.trained : st.presets)
     .filter(v => !q || (v.name + ' ' + (v.desc || '')).toLowerCase().includes(q));
-  $('vcount').textContent = `${st.custom.length} clone · ${st.trained.length} đã train · ${st.presets.length} có sẵn`;
+  $('vcount').textContent = engSupportsPresets() ? `${st.custom.length} clone · ${st.trained.length} đã train · ${st.presets.length} có sẵn`
+    : `${st.custom.length} giọng clone cho Qwen3`;
   if (!list.length) {
     $('voices').innerHTML = `<p class="none">${st.tab === 'custom'
-      ? (q ? 'Không có giọng nào khớp.' : 'Chưa có giọng clone nào. Mở mục “Clone giọng mới” bên dưới để thêm giọng của bạn.')
+      ? (q ? 'Không có giọng nào khớp.' : st.engine === 'qwen'
+        ? 'Qwen3 đọc bằng giọng bạn clone. Mở mục “Clone giọng mới” bên dưới, chọn Qwen3 và thu 5–10 giây tiếng Anh.'
+        : 'Chưa có giọng clone nào. Mở mục “Clone giọng mới” bên dưới để thêm giọng của bạn.')
       : st.tab === 'trained' ? (q ? 'Không có giọng nào khớp.' : 'Chưa có giọng đã train. Thu 10–30 phút giọng rồi train trên máy có GPU NVIDIA (xem README, mục Train giọng).')
       : (st.status?.state === 'ready' ? 'Không có giọng nào khớp.' : 'Đang nạp danh sách giọng…')}</p>`;
     return;
   }
   $('voices').innerHTML = list.map((v, i) => {
-    const sub = v.kind === 'custom' ? `Clone · mẫu ${v.duration} giây${v.source ? ' · từ ' + v.source : ''}`
-      : v.kind === 'trained' && !v.usable ? 'Cần cài thêm: bash scripts/install.sh --trained' : (v.desc || '');
+    const sub = v.kind === 'custom' ? `Clone${v.engine ? ' cho ' + ENG_LABEL[v.engine] : ''} · mẫu ${v.duration} giây${v.source ? ' · từ ' + v.source : ''}`
+      : v.kind === 'trained' && !v.usable ? 'Cần cài thêm PyTorch: chạy lại script cài đặt' : (v.desc || '');
     const acts = v.kind === 'custom' ? `<span class="vact">
         <button type="button" class="icon" data-sample="${esc(v.id)}" title="Nghe giọng mẫu">▶</button>
         <a class="icon" href="${esc(withToken('/api/voices/' + v.id + '/export'))}" download title="Xuất file .zip để mang sang máy khác" style="display:grid;place-items:center;text-decoration:none">⇩</a>
@@ -194,10 +244,14 @@ $('vadd').addEventListener('click', async () => {
   if (!name) { $('vname').focus(); $('recInfo').textContent = 'Hãy đặt tên cho giọng.'; return; }
   if (!st.refBlob) return;
   const fd = new FormData(); fd.append('name', name); fd.append('file', st.refBlob, 'ref.wav');
+  fd.append('engine', st.cloneEngine);
+  if (st.cloneEngine === 'qwen' && $('vreftext').value.trim()) fd.append('ref_text', $('vreftext').value.trim());
   $('vadd').disabled = true; $('vadd').textContent = 'Đang phân tích…';
   try {
     const v = await getJSON('/api/voices', { method: 'POST', body: fd });
+    if (v.engine && v.engine !== st.engine) { st.engine = v.engine; store.set('engine', st.engine); activateEngine(); }
     st.voice = v.id; store.set('voice', v.id); st.tab = 'custom'; store.set('tab', 'custom');
+    $('vreftext').value = ''; renderEngState();
     $('vname').value = ''; $('vfile').value = ''; st.refBlob = null; $('refPreview').hidden = true; $('recInfo').textContent = '';
     $('addBox').open = false; await loadVoices(); updateGo();
     toast('Đã lưu giọng “' + v.name + '”. Giờ bạn có thể tạo giọng với nó.', true);
@@ -219,7 +273,11 @@ $('vimport').addEventListener('change', async () => {
 const txt = $('txt');
 function updCount() {
   const t = txt.value; $('count').textContent = `${t.length} / ${st.status?.max_text || 3000}`;
-  $('detected').textContent = t.trim() ? 'Ngôn ngữ chính: ' + (VI_RE.test(t) ? 'Tiếng Việt' : 'English') : '';
+  const vi = VI_RE.test(t);
+  $('detected').textContent = !t.trim() ? '' : st.engine === 'qwen' && vi
+    ? 'Văn bản có tiếng Việt: Qwen3 không đọc được tiếng Việt, hãy chuyển sang VieNeu.'
+    : 'Ngôn ngữ chính: ' + (vi ? 'Tiếng Việt' : 'English') + (st.engine === 'vieneu' && !vi ? ' · muốn giọng Anh hay hơn thì chuyển sang Qwen3' : '');
+  $('detected').className = 'meta' + (st.engine === 'qwen' && vi ? ' warn' : '');
   store.set('draft', t); updateGo();
 }
 txt.addEventListener('input', updCount);
@@ -229,9 +287,9 @@ const tempLabel = () => { const v = +$('temp').value; $('tempv').textContent = v
 $('temp').addEventListener('input', () => { tempLabel(); store.set('temp', +$('temp').value); });
 
 function updateGo() {
-  const ready = st.status?.state === 'ready';
+  const e = engInfo(), ready = e ? e.state === 'ready' : st.status?.state === 'ready';
   $('go').disabled = st.busy || !ready || !txt.value.trim() || !st.voice;
-  $('goLabel').textContent = st.busy ? 'Đang tạo…' : ready ? 'Tạo giọng' : 'Đang nạp model…';
+  $('goLabel').textContent = st.busy ? 'Đang tạo…' : ready ? 'Tạo giọng' : e?.state === 'error' ? 'Model lỗi' : `Đang nạp ${e ? shortName(e) : 'model'}…`;
 }
 
 // ---------- generate ----------
@@ -245,7 +303,7 @@ async function generate() {
     $('busyText').textContent = `Đang tạo giọng… ${((Date.now() - t0) / 1000).toFixed(0)} giây${q}`;
   }, 250);
   try {
-    const entry = await getJSON('/api/tts', { method: 'POST', json: { text: txt.value, voice_id: st.voice, temperature: +$('temp').value } });
+    const entry = await getJSON('/api/tts', { method: 'POST', json: { text: txt.value, voice_id: st.voice, engine: st.engine, temperature: +$('temp').value } });
     st.hist.unshift(entry); renderHist();
     await setTake(entry); playEntry(entry);
     toast(`Xong: ${entry.duration.toFixed(1)} giây âm thanh trong ${entry.took.toFixed(1)} giây.`, true);
@@ -364,6 +422,6 @@ async function loadAll() {
   try { await Promise.all([loadVoices(), loadHistory()]); } catch (err) { if (err.message !== 'Cần đăng nhập') toast(err.message); }
 }
 txt.value = store.get('draft', '') || PRESET_TEXTS[0];
-tempLabel(); updCount(); renderVoices(); renderHist(); updPlayBtn();
+setCloneEngine(st.engine); tempLabel(); updCount(); renderVoices(); renderHist(); updPlayBtn();
 pollStatus().then(loadAll);
 }

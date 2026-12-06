@@ -1,0 +1,165 @@
+"""Engine switch (VieNeu / Qwen3), per-engine cloning, and the Phòng thu giọng dataset API."""
+import io
+import time
+
+import numpy as np
+import soundfile as sf
+from fastapi.testclient import TestClient
+
+from voice_studio.dataset import Word, segment_words, trim_silence
+from voice_studio.engine import FakeEngine, split_text
+from voice_studio.server import create_app
+
+
+def speech(seconds: float, sr: int = 16000, lead: float = 0.0, tail: float = 0.0) -> np.ndarray:
+    t = np.arange(int(seconds * sr)) / sr
+    x = (0.3 * np.sin(2 * np.pi * 200 * t)).astype(np.float32)
+    return np.concatenate([np.zeros(int(lead * sr), np.float32), x, np.zeros(int(tail * sr), np.float32)])
+
+
+def wav(x: np.ndarray, sr: int = 16000) -> bytes:
+    buf = io.BytesIO()
+    sf.write(buf, x, sr, format="WAV")
+    return buf.getvalue()
+
+
+def client(tmp_path):
+    engines = {"vieneu": FakeEngine("vieneu"), "qwen": FakeEngine("qwen", presets=False)}
+    c = TestClient(create_app(tmp_path, engines=engines))
+    c.__enter__()
+    for _ in range(50):
+        if c.get("/api/status").json()["state"] == "ready":
+            break
+        time.sleep(0.05)
+    return c, engines
+
+
+def wait_for(fn, timeout=5.0):
+    t = time.time()
+    while time.time() - t < timeout:
+        v = fn()
+        if v:
+            return v
+        time.sleep(0.05)
+    raise AssertionError("timed out")
+
+
+# ---------- engines ----------
+def test_engine_switch_and_qwen_rules(tmp_path):
+    c, engines = client(tmp_path)
+    ids = [e["id"] for e in c.get("/api/status").json()["engines"]]
+    assert ids == ["vieneu", "qwen"]
+    assert c.post("/api/engines/qwen/activate").status_code == 200
+    wait_for(lambda: engines["qwen"].state == "ready")
+    assert c.post("/api/engines/nope/activate").status_code == 404
+
+    # Qwen3 has no presets and no trained voices: clear errors, not a crash.
+    r = c.post("/api/tts", json={"text": "Hi", "voice_id": "preset:Hải Đăng", "engine": "qwen"})
+    assert r.status_code == 400 and "Giọng của tôi" in r.json()["detail"]
+
+    # A voice cloned for Qwen3 gets its reference transcript (typed here) passed to the engine.
+    v = c.post("/api/voices", data={"name": "Eng", "engine": "qwen", "ref_text": "Hello there, this is me."},
+               files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
+    assert v["engine"] == "qwen" and v["ref_text"] == "Hello there, this is me."
+    r = c.post("/api/tts", json={"text": "Good morning.", "voice_id": v["id"], "engine": "qwen"})
+    assert r.status_code == 200, r.text
+    assert r.json()["engine_id"] == "qwen"
+    assert engines["qwen"].seen[-1]["ref_text"] == "Hello there, this is me."
+    # The same text through VieNeu goes to the VieNeu engine.
+    assert c.post("/api/tts", json={"text": "Xin chào", "voice_id": "preset:Hải Đăng"}).json()["engine_id"] == "vieneu"
+
+
+def test_qwen_clone_without_text_is_transcribed(tmp_path):
+    c, engines = client(tmp_path)
+    v = c.post("/api/voices", data={"name": "Eng", "engine": "qwen"},
+               files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
+    got = wait_for(lambda: next(x for x in c.get("/api/voices").json()["custom"] if x["id"] == v["id"]).get("ref_text"))
+    assert got == "Lời mẫu nhận dạng tự động."
+    # VieNeu clones do not need a transcript, so none is made.
+    v2 = c.post("/api/voices", data={"name": "Việt"}, files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
+    assert v2["engine"] == "vieneu" and "ref_text" not in v2
+
+
+def test_split_text_keeps_pieces_short():
+    text = "First sentence. " * 30 + "A very long run on sentence " * 20
+    parts = split_text(text, limit=240)
+    assert all(len(p) <= 240 for p in parts) and " ".join(parts).split() == text.split()
+
+
+# ---------- dataset ----------
+def test_dataset_record_edit_and_metadata(tmp_path):
+    c, _ = client(tmp_path)
+    assert c.get("/api/dataset").json()["items"] == []
+    added = c.post("/api/dataset/texts", json={"texts": ["Câu thứ nhất.", "  ", "The second one."]}).json()["added"]
+    assert [a["text"] for a in added] == ["Câu thứ nhất.", "The second one."]
+    a, b = added
+
+    # Too short once the silence is trimmed.
+    r = c.put(f"/api/dataset/items/{a['id']}/audio", files={"file": ("t.wav", wav(speech(1.5, lead=2, tail=2)), "audio/wav")})
+    assert r.status_code == 400
+    # A good take: leading and trailing silence trimmed.
+    r = c.put(f"/api/dataset/items/{a['id']}/audio", files={"file": ("t.wav", wav(speech(5, lead=1.5, tail=2)), "audio/wav")})
+    assert r.status_code == 200, r.text
+    assert 5 <= r.json()["duration"] <= 5.5 and r.json()["lang"] == "vi"
+
+    meta = tmp_path / "dataset" / "metadata.csv"
+    assert meta.read_text(encoding="utf-8") == f"{a['id']}.wav|Câu thứ nhất.\n"  # b has no audio yet
+    assert c.get(f"/api/dataset/items/{a['id']}/audio").headers["content-type"] == "audio/wav"
+
+    c.patch(f"/api/dataset/items/{a['id']}", json={"text": "Câu thứ nhất, đã sửa."})
+    assert "đã sửa" in meta.read_text(encoding="utf-8")
+    c.patch(f"/api/dataset/items/{a['id']}", json={"use": False})
+    assert meta.read_text(encoding="utf-8") == ""
+    s = c.get("/api/dataset").json()["summary"]
+    assert s["total"] == 2 and s["pending"] == 1 and s["used"] == 0
+
+    assert c.delete(f"/api/dataset/items/{a['id']}").status_code == 200
+    assert not (tmp_path / "dataset" / "raw_audio" / f"{a['id']}.wav").exists()
+    assert c.patch("/api/dataset/items/c_000000000000", json={"text": "x"}).status_code == 404
+    assert c.get("/api/dataset/items/..%2F..%2Fx/audio").status_code == 404
+
+
+def test_dataset_import_long_file(tmp_path):
+    c, _ = client(tmp_path)
+    j = c.post("/api/dataset/import", files={"file": ("long.wav", wav(speech(40)), "audio/wav")}).json()
+    assert j["state"] in ("queued", "running")
+    done = wait_for(lambda: next((x for x in c.get("/api/dataset").json()["jobs"] if x["state"] in ("done", "error")), None))
+    assert done["state"] == "done", done
+    items = c.get("/api/dataset").json()["items"]
+    assert len(items) == done["added"] >= 5
+    assert all(3 <= it["duration"] <= 15 and it["source"] == "import" and it["origin"] == "long.wav" for it in items)
+    assert any("chữ số" in it["review"] for it in items)  # the fake transcript has a "25" in it
+    assert not list((tmp_path / "dataset" / "imports").iterdir())  # the upload is removed afterwards
+    lines = (tmp_path / "dataset" / "metadata.csv").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == len(items)
+
+
+def test_existing_metadata_is_adopted(tmp_path):
+    d = tmp_path / "dataset"
+    (d / "raw_audio").mkdir(parents=True)
+    sf.write(d / "raw_audio" / "cau001.wav", speech(4), 16000)
+    (d / "metadata.csv").write_text("file_name|text\ncau001.wav|Câu có sẵn.\nmissing.wav|Thiếu file.\n", encoding="utf-8")
+    c, _ = client(tmp_path)
+    items = c.get("/api/dataset").json()["items"]
+    assert [(i["file"], i["text"]) for i in items] == [("cau001.wav", "Câu có sẵn.")]
+
+
+# ---------- cutting ----------
+def test_segment_words_cuts_at_sentence_ends():
+    words, t = [], 0.0
+    for k in range(60):  # 6 sentences of 10 words, 0.4 s per word, a 0.6 s pause between sentences
+        last = k % 10 == 9
+        words.append(Word(t, t + 0.3, " cuối." if last else " từ"))
+        t += 0.4 + (0.6 if last else 0)
+    clips = segment_words(words, t + 1)
+    assert clips and all(3 <= b - a <= 15 for a, b, _ in clips)
+    assert all(ws[-1].text.strip().endswith(".") for _a, _b, ws in clips)
+    assert sum(len(ws) for _a, _b, ws in clips) == 60
+    for (a1, b1, _), (a2, _b2, _) in zip(clips, clips[1:]):
+        assert b1 <= a2  # no overlap between clips
+
+
+def test_trim_silence():
+    x = speech(3, lead=1, tail=1)
+    y = trim_silence(x, 16000)
+    assert 3.0 <= len(y) / 16000 <= 3.5

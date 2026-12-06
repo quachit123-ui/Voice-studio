@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "voice-studio"
 version = "0.1.0"
-description = "Offline text-to-speech studio with voice cloning (Vietnamese + English), powered by VieNeu-TTS"
+description = "Offline text-to-speech studio with voice cloning: VieNeu-TTS for Vietnamese, Qwen3-TTS for English"
 readme = "README.md"
 requires-python = ">=3.10,<3.14"
 license = { text = "Apache-2.0" }
@@ -16,13 +16,16 @@ dependencies = [
     "python-multipart>=0.0.9",
     "soundfile",
     "numpy",
+    # English voice: Qwen3-TTS (pins transformers 4.57.3, which VieNeu and its fine-tune scripts work with)
+    "qwen-tts>=0.1.1",
+    # Speech-to-text for the voice studio page and Qwen3 reference clips
+    "faster-whisper>=1.1",
+    "av<19",  # faster-whisper 1.2 passes an argument PyAV 19 removed
 ]
 
 [project.optional-dependencies]
 # NVIDIA GPU (Windows / Linux): uv sync --extra cuda
 cuda = ["vieneu[cuda]>=3.8.6"]
-# Use voices trained on the GPU machine on a Mac (PyTorch on CPU): uv sync --extra trained
-trained = ["vieneu[cuda]>=3.8.6"]
 # Train your own voice (LoRA). NVIDIA GPU only: uv sync --extra cuda --extra finetune
 finetune = ["vieneu[cuda]>=3.8.6", "transformers", "peft>=0.13", "accelerate", "safetensors", "pyarrow"]
 dev = ["pytest", "httpx"]
