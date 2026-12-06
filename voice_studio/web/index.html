@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23e8402a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><span class="dot"></span>Voice Studio</div>
+    <div class="status">
+      <span class="chip" id="stState"><span class="led"></span><span>Đang kết nối…</span></span>
+      <span class="chip" id="stDevice">Thiết bị <b>…</b></span>
+      <span class="chip" id="stHost">Máy <b>…</b></span>
+    </div>
+  </header>
+</div>
+
+<main class="wrap band">
+  <h1>Biến chữ thành giọng nói của bạn</h1>
+  <p class="lede">Gõ văn bản tiếng Việt hoặc tiếng Anh, chọn giọng có sẵn hay giọng bạn đã clone, rồi bấm Tạo giọng. Mọi thứ chạy trên máy này.</p>
+
+  <div class="grid">
+    <div class="left">
+      <section class="panel" aria-label="Văn bản">
+        <p class="lab"><label for="txt">Văn bản cần đọc</label><span id="count">0 / 3000</span></p>
+        <textarea id="txt" maxlength="3000" placeholder="Nhập văn bản cần đọc…"></textarea>
+        <div class="presets">Thử nhanh:
+          <button type="button" data-p="0">Lời chào tiếng Việt</button>
+          <button type="button" data-p="1">English intro</button>
+          <button type="button" data-p="2">Trộn Việt – Anh</button>
+          <button type="button" data-p="3">Cảm xúc [cười]</button>
+        </div>
+        <div class="row tools">
+          <span class="meta" id="detected"></span>
+          <button class="go" id="go" type="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.9V21h2v-2.1A7 7 0 0 0 19 12h-2Z"/></svg>
+            <span id="goLabel">Tạo giọng</span>
+          </button>
+        </div>
+        <p class="hint">Mẹo: Ctrl + Enter để tạo nhanh. Chèn [cười], [thở dài], [hắng giọng] để thêm cảm xúc (thử nghiệm).</p>
+      </section>
+
+      <section class="take" aria-label="Bản thu">
+        <div class="takehead">
+          <h2 id="takeTitle">Bản thu</h2>
+          <span class="meta" id="takeMeta">Chưa có bản thu nào</span>
+        </div>
+        <div class="fig" id="fig">
+          <canvas id="wave" aria-hidden="true"></canvas>
+          <div class="empty" id="empty">Bấm “Tạo giọng” để tạo bản thu đầu tiên</div>
+          <div class="busy" id="busy" hidden><span class="spin"></span><span id="busyText">Đang tạo giọng…</span></div>
+        </div>
+        <div class="player">
+          <button class="play" id="play" type="button" aria-label="Phát" disabled></button>
+          <span class="time" id="time">0:00 / 0:00</span>
+          <a class="ghost btn" id="dl" aria-disabled="true">Tải WAV</a>
+        </div>
+        <p class="toast" id="toast" role="status"></p>
+      </section>
+    </div>
+
+    <aside class="panel" aria-label="Giọng đọc">
+      <p class="lab">Giọng đọc <span id="vcount"></span></p>
+      <div class="seg" role="tablist" id="tabs">
+        <button type="button" role="tab" data-t="custom" aria-selected="true">Giọng của tôi</button>
+        <button type="button" role="tab" data-t="preset" aria-selected="false">Có sẵn</button>
+      </div>
+      <input type="search" id="vsearch" placeholder="Tìm giọng…" aria-label="Tìm giọng">
+      <div class="voices" id="voices" role="radiogroup" aria-label="Chọn giọng"></div>
+
+      <details class="add" id="addBox">
+        <summary>+ Clone giọng mới</summary>
+        <label for="vname" class="hint">Tên giọng</label>
+        <input type="text" id="vname" maxlength="60" placeholder="Ví dụ: Giọng của tôi">
+        <p class="hint">Giọng mẫu 3–8 giây, một người nói, không nhạc nền. Đọc tự nhiên đúng kiểu bạn muốn máy nói.</p>
+        <div class="row">
+          <button class="ghost" type="button" id="rec">● Thu âm</button>
+          <label class="ghost btn" for="vfile">Chọn file…</label>
+          <input type="file" id="vfile" accept="audio/*" hidden>
+        </div>
+        <p class="hint" id="recInfo"></p>
+        <audio id="refPreview" controls hidden></audio>
+        <button class="go small" type="button" id="vadd" disabled>Phân tích và lưu giọng</button>
+      </details>
+
+      <details class="add">
+        <summary>Nhập giọng từ máy khác</summary>
+        <p class="hint">Chọn file .zip đã xuất từ Voice Studio ở máy kia (nút Xuất trên mỗi giọng).</p>
+        <label class="ghost btn" for="vimport">Chọn file .zip…</label>
+        <input type="file" id="vimport" accept=".zip,application/zip" hidden>
+      </details>
+
+      <div class="knob">
+        <p class="lab"><label for="temp">Độ biến hoá</label><span id="tempv">Vừa</span></p>
+        <input type="range" id="temp" min="0.5" max="1.1" step="0.1" value="0.8">
+        <p class="hint">Thấp: đều và ổn định. Cao: nhiều ngữ điệu hơn nhưng dễ lỗi hơn.</p>
+      </div>
+    </aside>
+  </div>
+
+  <section class="hist" aria-label="Lịch sử">
+    <div class="takehead"><h2>Lịch sử</h2><span class="meta" id="histMeta"></span></div>
+    <ul class="hl" id="hist"></ul>
+  </section>
+
+  <footer>Voice Studio · VieNeu-TTS v3 Turbo (Apache-2.0) · Chỉ clone giọng của chính bạn hoặc người đã đồng ý.</footer>
+</main>
+
+<div class="login" id="login" hidden>
+  <form class="panel" id="loginForm">
+    <h2>Đăng nhập</h2>
+    <p class="hint">Voice Studio trên máy này đang bật mật khẩu.</p>
+    <label for="pw" class="hint">Mật khẩu</label>
+    <input type="password" id="pw" autocomplete="current-password" required>
+    <p class="toast" id="loginErr"></p>
+    <button class="go" type="submit">Vào</button>
+  </form>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>

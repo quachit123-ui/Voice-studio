@@ -1,0 +1,336 @@
+"""Voice Studio server: FastAPI app serving the web UI and the text-to-speech API."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import io
+import json
+import logging
+import os
+import re
+import secrets
+import socket
+import tempfile
+import threading
+import time
+import zipfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Optional
+
+import numpy as np
+import soundfile as sf
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from . import __version__
+from .engine import BaseEngine, make_engine
+
+log = logging.getLogger("voice_studio")
+WEB_DIR = Path(__file__).parent / "web"
+MAX_TEXT = 3000
+MIN_REF_SEC, MAX_REF_SEC = 2.0, 15.0
+ID_RE = re.compile(r"^[a-z]_[0-9a-f]{12}$")
+VI_RE = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.I)
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{secrets.token_hex(6)}"
+
+
+def token_for(password: str) -> str:
+    return hmac.new(password.encode(), b"voice-studio-v1", hashlib.sha256).hexdigest()
+
+
+class Store:
+    """Voices and history on disk: data/voices/<id>/{ref.wav,meta.json}, data/history/<id>.wav + history.json."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.voices = root / "voices"
+        self.hist_dir = root / "history"
+        self.voices.mkdir(parents=True, exist_ok=True)
+        self.hist_dir.mkdir(parents=True, exist_ok=True)
+        self.hist_file = root / "history.json"
+        self._lock = threading.Lock()
+
+    # voices
+    def list_voices(self) -> list[dict]:
+        out = []
+        for d in self.voices.iterdir():
+            meta = d / "meta.json"
+            if d.is_dir() and ID_RE.match(d.name) and meta.exists() and (d / "ref.wav").exists():
+                try:
+                    out.append(json.loads(meta.read_text(encoding="utf-8")))
+                except json.JSONDecodeError:
+                    log.warning("Skipping voice with broken meta: %s", d)
+        return sorted(out, key=lambda v: v.get("created", 0), reverse=True)
+
+    def voice_dir(self, vid: str) -> Path:
+        if not ID_RE.match(vid):
+            raise HTTPException(404, "Không tìm thấy giọng")
+        d = self.voices / vid
+        if not (d / "ref.wav").exists():
+            raise HTTPException(404, "Không tìm thấy giọng")
+        return d
+
+    # history
+    def history(self) -> list[dict]:
+        with self._lock:
+            if not self.hist_file.exists():
+                return []
+            try:
+                return json.loads(self.hist_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                return []
+
+    def _write_history(self, items: list[dict]) -> None:
+        tmp = self.hist_file.with_suffix(".tmp")
+        tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.replace(self.hist_file)
+
+    def add_history(self, entry: dict) -> None:
+        items = self.history()
+        with self._lock:
+            items.insert(0, entry)
+            self._write_history(items)
+
+    def delete_history(self, hid: str) -> None:
+        items = self.history()
+        with self._lock:
+            self._write_history([h for h in items if h["id"] != hid])
+        (self.hist_dir / f"{hid}.wav").unlink(missing_ok=True)
+
+
+class TTSRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    voice_id: str
+    temperature: float = Field(default=0.8, ge=0.3, le=1.2)
+
+
+class LoginRequest(BaseModel):
+    password: str
+
+
+def read_ref_clip(data: bytes) -> tuple[np.ndarray, int]:
+    try:
+        wav, sr = sf.read(io.BytesIO(data), dtype="float32", always_2d=False)
+    except Exception:
+        raise HTTPException(400, "Không đọc được file âm thanh. Hãy dùng WAV, FLAC hoặc OGG.")
+    if wav.ndim > 1:
+        wav = wav.mean(axis=1)
+    dur = len(wav) / sr
+    if dur < MIN_REF_SEC:
+        raise HTTPException(400, f"Giọng mẫu quá ngắn ({dur:.1f} giây). Cần ít nhất 3 giây.")
+    if dur > MAX_REF_SEC:
+        wav = wav[: int(MAX_REF_SEC * sr)]
+    peak = float(np.max(np.abs(wav))) if len(wav) else 0.0
+    if peak < 0.01:
+        raise HTTPException(400, "Giọng mẫu gần như im lặng. Hãy thu lại gần micro hơn.")
+    return wav, sr
+
+
+def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[BaseEngine] = None) -> FastAPI:
+    store = Store(data_dir)
+    eng = engine or make_engine(os.getenv("VS_ENGINE", "vieneu"))
+    token = token_for(password) if password else None
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        eng.start()
+        yield
+
+    app = FastAPI(title="Voice Studio", version=__version__, lifespan=lifespan)
+    # Another of your machines (e.g. the Mac) may call this one's API from its own page.
+    app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    def auth(request: Request) -> None:
+        if token is None:
+            return
+        given = request.headers.get("authorization", "").removeprefix("Bearer ").strip() or request.query_params.get("token", "")
+        if not hmac.compare_digest(given, token):
+            raise HTTPException(401, "Cần đăng nhập")
+
+    @app.get("/api/status")
+    def status() -> dict:
+        return {
+            "app": "voice-studio", "version": __version__, "engine": eng.name, "device": eng.device,
+            "state": eng.state, "error": eng.error, "queue": eng.queue_length(),
+            "auth_required": token is not None, "host": socket.gethostname(), "max_text": MAX_TEXT,
+        }
+
+    @app.post("/api/login")
+    def login(body: LoginRequest) -> dict:
+        if token is None:
+            return {"token": ""}
+        if not hmac.compare_digest(token_for(body.password), token):
+            time.sleep(0.5)
+            raise HTTPException(401, "Sai mật khẩu")
+        return {"token": token}
+
+    @app.get("/api/voices", dependencies=[Depends(auth)])
+    def voices() -> dict:
+        return {"presets": eng.presets(), "custom": store.list_voices()}
+
+    @app.post("/api/voices", dependencies=[Depends(auth)])
+    def add_voice(name: str = Form(..., min_length=1, max_length=60), file: UploadFile = File(...)) -> dict:
+        wav, sr = read_ref_clip(file.file.read())
+        vid = new_id("v")
+        d = store.voices / vid
+        d.mkdir(parents=True)
+        sf.write(d / "ref.wav", wav, sr, subtype="PCM_16")
+        try:
+            eng.enroll(d / "ref.wav")
+        except Exception as e:
+            for f in d.iterdir():
+                f.unlink()
+            d.rmdir()
+            raise HTTPException(400, f"Không phân tích được giọng mẫu: {e}")
+        meta = {"id": vid, "name": name.strip(), "kind": "custom", "duration": round(len(wav) / sr, 1),
+                "created": time.time(), "source": socket.gethostname()}
+        (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        return meta
+
+    @app.delete("/api/voices/{vid}", dependencies=[Depends(auth)])
+    def delete_voice(vid: str) -> dict:
+        d = store.voice_dir(vid)
+        for f in d.iterdir():
+            f.unlink()
+        d.rmdir()
+        return {"ok": True}
+
+    @app.get("/api/voices/{vid}/sample", dependencies=[Depends(auth)])
+    def voice_sample(vid: str) -> FileResponse:
+        return FileResponse(store.voice_dir(vid) / "ref.wav", media_type="audio/wav")
+
+    @app.get("/api/voices/{vid}/export", dependencies=[Depends(auth)])
+    def export_voice(vid: str) -> Response:
+        d = store.voice_dir(vid)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(d / "ref.wav", "ref.wav")
+            z.write(d / "meta.json", "meta.json")
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{vid}.zip"'})
+
+    @app.post("/api/voices/import", dependencies=[Depends(auth)])
+    def import_voice(file: UploadFile = File(...)) -> dict:
+        try:
+            with zipfile.ZipFile(io.BytesIO(file.file.read())) as z:
+                meta = json.loads(z.read("meta.json").decode("utf-8"))
+                ref = z.read("ref.wav")
+        except Exception:
+            raise HTTPException(400, "File giọng không hợp lệ")
+        vid = str(meta.get("id", ""))
+        if not ID_RE.match(vid):
+            raise HTTPException(400, "File giọng không hợp lệ")
+        d = store.voices / vid
+        if (d / "ref.wav").exists():
+            return {**meta, "imported": False}
+        wav, sr = read_ref_clip(ref)
+        d.mkdir(parents=True, exist_ok=True)
+        sf.write(d / "ref.wav", wav, sr, subtype="PCM_16")
+        clean = {k: meta[k] for k in ("id", "name", "duration", "created", "source") if k in meta}
+        clean.update(kind="custom", name=str(clean.get("name", "Giọng nhập"))[:60])
+        (d / "meta.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
+        return {**clean, "imported": True}
+
+    @app.post("/api/tts", dependencies=[Depends(auth)])
+    def tts(body: TTSRequest) -> dict:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "Văn bản trống")
+        preset, ref, voice_name = None, None, body.voice_id
+        if body.voice_id.startswith("preset:"):
+            preset = voice_name = body.voice_id.split(":", 1)[1]
+        else:
+            d = store.voice_dir(body.voice_id)
+            ref = d / "ref.wav"
+            voice_name = json.loads((d / "meta.json").read_text(encoding="utf-8")).get("name", body.voice_id)
+        t = time.time()
+        try:
+            audio = eng.synthesize(text, preset=preset, ref_audio=ref, temperature=body.temperature)
+        except RuntimeError as e:
+            raise HTTPException(503, str(e))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        took = time.time() - t
+        hid = new_id("h")
+        sf.write(store.hist_dir / f"{hid}.wav", audio, eng.sample_rate, subtype="PCM_16")
+        entry = {"id": hid, "text": text, "voice_id": body.voice_id, "voice": voice_name,
+                 "lang": "vi" if VI_RE.search(text) else "en", "duration": round(len(audio) / eng.sample_rate, 2),
+                 "took": round(took, 2), "engine": eng.name, "device": eng.device, "created": time.time()}
+        store.add_history(entry)
+        return entry
+
+    @app.get("/api/history", dependencies=[Depends(auth)])
+    def history(limit: int = 200) -> list[dict]:
+        return store.history()[: max(1, min(limit, 1000))]
+
+    @app.get("/api/history/{hid}/audio", dependencies=[Depends(auth)])
+    def history_audio(hid: str, download: bool = False) -> FileResponse:
+        f = store.hist_dir / f"{hid}.wav"
+        if not ID_RE.match(hid) or not f.exists():
+            raise HTTPException(404, "Không tìm thấy bản thu")
+        name = f"voice-studio-{hid}.wav"
+        return FileResponse(f, media_type="audio/wav", filename=name if download else None)
+
+    @app.delete("/api/history/{hid}", dependencies=[Depends(auth)])
+    def delete_history(hid: str) -> dict:
+        if not ID_RE.match(hid):
+            raise HTTPException(404, "Không tìm thấy bản thu")
+        store.delete_history(hid)
+        return {"ok": True}
+
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
+    return app
+
+
+def local_addresses() -> list[str]:
+    ips = set()
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))
+            ips.add(s.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    except OSError:
+        pass
+    return sorted(ip for ip in ips if not ip.startswith("127."))
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="Voice Studio: offline text-to-speech with voice cloning")
+    p.add_argument("--host", default=os.getenv("VS_HOST", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.getenv("VS_PORT", "7861")))
+    p.add_argument("--lan", action="store_true", help="cho phép máy khác (LAN/Tailscale) truy cập: host 0.0.0.0")
+    p.add_argument("--password", default=os.getenv("VS_PASSWORD"), help="mật khẩu đăng nhập (bắt buộc khi dùng --lan)")
+    p.add_argument("--data", default=os.getenv("VS_DATA", str(Path.cwd() / "data")))
+    args = p.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    host = "0.0.0.0" if args.lan else args.host
+    if host not in ("127.0.0.1", "localhost", "::1") and not args.password:
+        raise SystemExit("Mở cho máy khác truy cập thì phải đặt mật khẩu: --password <mật khẩu> (hoặc biến VS_PASSWORD).")
+
+    import uvicorn
+
+    app = create_app(Path(args.data), password=args.password or None)
+    print(f"\n  Voice Studio {__version__}")
+    print(f"  Máy này:   http://127.0.0.1:{args.port}")
+    if host == "0.0.0.0":
+        for ip in local_addresses():
+            print(f"  Máy khác:  http://{ip}:{args.port}")
+        print(f"  Tailscale: http://{socket.gethostname()}:{args.port}  (hoặc IP 100.x.x.x trong app Tailscale)")
+    print("  Model đang nạp ở nền, lần đầu sẽ tải khoảng 600 MB.\n")
+    uvicorn.run(app, host=host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()
