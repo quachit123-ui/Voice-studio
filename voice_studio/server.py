@@ -28,14 +28,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .engine import BaseEngine, make_engine
+from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber
+from .engine import BaseEngine, FakeEngine, make_engine
 
 log = logging.getLogger("voice_studio")
 WEB_DIR = Path(__file__).parent / "web"
 MAX_TEXT = 3000
 MIN_REF_SEC, MAX_REF_SEC = 2.0, 15.0
 ID_RE = re.compile(r"^[a-z]_[0-9a-f]{12}$")
-VI_RE = re.compile(r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]", re.I)
 
 
 def new_id(prefix: str) -> str:
@@ -116,6 +116,15 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class TextsRequest(BaseModel):
+    texts: list[str] = Field(min_length=1, max_length=2000)
+
+
+class ItemUpdate(BaseModel):
+    text: Optional[str] = Field(default=None, max_length=500)
+    use: Optional[bool] = None
+
+
 def read_ref_clip(data: bytes) -> tuple[np.ndarray, int]:
     try:
         wav, sr = sf.read(io.BytesIO(data), dtype="float32", always_2d=False)
@@ -134,10 +143,14 @@ def read_ref_clip(data: bytes) -> tuple[np.ndarray, int]:
     return wav, sr
 
 
-def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[BaseEngine] = None) -> FastAPI:
+def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[BaseEngine] = None,
+               transcriber: Optional[Transcriber] = None) -> FastAPI:
     store = Store(data_dir)
     eng = engine or make_engine(os.getenv("VS_ENGINE", "vieneu"))
     eng.data_dir = data_dir
+    ds = Dataset(data_dir / "dataset")
+    asr = transcriber or (FakeTranscriber() if isinstance(eng, FakeEngine) else Transcriber())
+    importer = Importer(ds, asr)
     token = token_for(password) if password else None
 
     @asynccontextmanager
@@ -269,7 +282,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         hid = new_id("h")
         sf.write(store.hist_dir / f"{hid}.wav", audio, eng.sample_rate, subtype="PCM_16")
         entry = {"id": hid, "text": text, "voice_id": body.voice_id, "voice": voice_name,
-                 "lang": "vi" if VI_RE.search(text) else "en", "duration": round(len(audio) / eng.sample_rate, 2),
+                 "lang": lang_of(text), "duration": round(len(audio) / eng.sample_rate, 2),
                  "took": round(took, 2), "engine": eng.name, "device": eng.device, "created": time.time()}
         store.add_history(entry)
         return entry
@@ -292,6 +305,65 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(404, "Không tìm thấy bản thu")
         store.delete_history(hid)
         return {"ok": True}
+
+    # ---------- Phòng thu giọng: training data ----------
+    def ds_item(fn, *a, **kw):
+        try:
+            return fn(*a, **kw)
+        except KeyError:
+            raise HTTPException(404, "Không tìm thấy câu này")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/dataset", dependencies=[Depends(auth)])
+    def dataset() -> dict:
+        return {"items": ds.items(), "summary": ds.summary(), "jobs": [importer.public(j) for j in importer.list()],
+                "asr": {"available": asr.available(), "model": asr.model_name},
+                "path": dataset_arg()}
+
+    def dataset_arg() -> str:
+        """How to name the dataset folder in the train command (relative to where the app runs)."""
+        try:
+            rel = os.path.relpath(ds.root)
+            return str(ds.root) if rel.startswith("..") else rel
+        except ValueError:  # another drive on Windows
+            return str(ds.root)
+
+    @app.post("/api/dataset/texts", dependencies=[Depends(auth)])
+    def dataset_texts(body: TextsRequest) -> dict:
+        return {"added": ds.add_texts(body.texts)}
+
+    @app.patch("/api/dataset/items/{iid}", dependencies=[Depends(auth)])
+    def dataset_update(iid: str, body: ItemUpdate) -> dict:
+        return ds_item(ds.update, iid, text=body.text, use=body.use)
+
+    @app.delete("/api/dataset/items/{iid}", dependencies=[Depends(auth)])
+    def dataset_delete(iid: str) -> dict:
+        ds_item(ds.delete, iid)
+        return {"ok": True}
+
+    @app.put("/api/dataset/items/{iid}/audio", dependencies=[Depends(auth)])
+    def dataset_record(iid: str, file: UploadFile = File(...)) -> dict:
+        try:
+            wav, sr = sf.read(io.BytesIO(file.file.read()), dtype="float32", always_2d=False)
+        except Exception:
+            raise HTTPException(400, "Không đọc được bản thu.")
+        if wav.ndim > 1:
+            wav = wav.mean(axis=1)
+        return ds_item(ds.set_recording, iid, wav, sr)
+
+    @app.get("/api/dataset/items/{iid}/audio", dependencies=[Depends(auth)])
+    def dataset_audio(iid: str) -> FileResponse:
+        p = ds_item(ds.audio_path, iid)
+        if not p.exists():
+            raise HTTPException(404, "Không tìm thấy file âm thanh")
+        return FileResponse(p, media_type="audio/wav")
+
+    @app.post("/api/dataset/import", dependencies=[Depends(auth)])
+    def dataset_import(file: UploadFile = File(...)) -> dict:
+        if not asr.available():
+            raise HTTPException(503, "Chưa cài bộ nhận dạng giọng nói. Chạy lại script cài đặt khi có mạng.")
+        return importer.submit(file.file, file.filename or "recording")
 
     app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="web")
     return app
