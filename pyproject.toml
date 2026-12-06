@@ -21,10 +21,15 @@ dependencies = [
 [project.optional-dependencies]
 # NVIDIA GPU (Windows / Linux): uv sync --extra cuda
 cuda = ["vieneu[cuda]>=3.8.6"]
+# Use voices trained on the GPU machine on a Mac (PyTorch on CPU): uv sync --extra trained
+trained = ["vieneu[cuda]>=3.8.6"]
+# Train your own voice (LoRA). NVIDIA GPU only: uv sync --extra cuda --extra finetune
+finetune = ["vieneu[cuda]>=3.8.6", "transformers", "peft>=0.13", "accelerate", "safetensors", "pyarrow"]
 dev = ["pytest", "httpx"]
 
 [project.scripts]
 voice-studio = "voice_studio.server:main"
+voice-studio-train = "voice_studio.train:main"
 
 [tool.setuptools]
 packages = ["voice_studio"]
@@ -47,3 +52,6 @@ torch = [
 torchaudio = [
     { index = "pytorch", marker = "sys_platform != 'darwin'" },
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

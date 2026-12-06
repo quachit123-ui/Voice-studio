@@ -1,6 +1,7 @@
 """Speech engines. VieNeuEngine wraps VieNeu-TTS v3 Turbo; FakeEngine is for tests and UI work."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
@@ -28,9 +29,45 @@ def detect_device() -> str:
     return "CPU"
 
 
+def cuda_available() -> bool:
+    try:
+        import torch
+
+        return bool(torch.cuda.is_available())
+    except Exception:
+        return False
+
+
+def torch_available() -> bool:
+    """Trained voices run on VieNeu's PyTorch backend (GPU, or CPU on a Mac): needs torch + transformers."""
+    import importlib.util
+
+    return all(importlib.util.find_spec(m) is not None for m in ("torch", "transformers"))
+
+
+def scan_trained(data_dir: Optional[Path]) -> list[dict]:
+    """Voices trained with voice_studio.train: data/trained/<slug>/{info.json, model/}."""
+    if not data_dir or not (data_dir / "trained").is_dir():
+        return []
+    out = []
+    for d in sorted((data_dir / "trained").iterdir()):
+        info, model = d / "info.json", d / "model"
+        if not (info.exists() and (model / "voices_v3_turbo.json").exists()):
+            continue
+        try:
+            meta = json.loads(info.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        out.append({"id": f"trained:{meta.get('slug', d.name)}", "name": meta.get("name", d.name),
+                    "desc": f"Đã train · {meta.get('minutes', '?')} phút dữ liệu", "kind": "trained",
+                    "path": str(model), "created": meta.get("created", 0)})
+    return out
+
+
 class BaseEngine:
     name = "base"
     sample_rate = 48_000
+    data_dir: Optional[Path] = None
 
     def __init__(self) -> None:
         self.state = "loading"  # loading | ready | error
@@ -61,17 +98,28 @@ class BaseEngine:
     def presets(self) -> list[dict]:
         return []
 
+    def trained(self) -> list[dict]:
+        usable = self.can_use_trained()
+        return [{**v, "usable": usable} for v in scan_trained(self.data_dir)]
+
+    def can_use_trained(self) -> bool:
+        return torch_available()
+
     def queue_length(self) -> int:
         return self._waiting
 
     def synthesize(self, text: str, *, preset: Optional[str] = None, ref_audio: Optional[Path] = None,
-                   temperature: float = 0.8) -> np.ndarray:
+                   trained: Optional[dict] = None, temperature: float = 0.8) -> np.ndarray:
         if self.state != "ready":
             raise RuntimeError("Model chưa sẵn sàng" if self.state == "loading" else f"Model lỗi: {self.error}")
         with self._waiting_lock:
             self._waiting += 1
         try:
             with self._lock:  # one generation at a time: keeps memory flat on a 6 GB GPU
+                if trained is not None:
+                    if not self.can_use_trained():
+                        raise RuntimeError("Máy này chưa cài gói cho giọng đã train. Trên Mac chạy: bash scripts/install.sh --trained")
+                    return self._synthesize_trained(text, trained, temperature)
                 return self._synthesize(text, preset, ref_audio, temperature)
         finally:
             with self._waiting_lock:
@@ -81,6 +129,9 @@ class BaseEngine:
         """Check a reference clip can be used for cloning (and warm the cache)."""
 
     def _synthesize(self, text, preset, ref_audio, temperature) -> np.ndarray:
+        raise NotImplementedError
+
+    def _synthesize_trained(self, text, trained, temperature) -> np.ndarray:
         raise NotImplementedError
 
 
@@ -112,6 +163,32 @@ class VieNeuEngine(BaseEngine):
         with self._lock:
             self.tts.encode_reference(str(ref_audio))
 
+    _trained_key: Optional[str] = None
+    _trained_tts = None
+
+    def _synthesize_trained(self, text, trained, temperature):
+        from vieneu import Vieneu
+
+        if self._trained_key != trained["path"]:
+            self._trained_tts = None  # keep only one fine-tuned model in VRAM
+            try:
+                import gc
+
+                import torch
+
+                gc.collect()
+                torch.cuda.empty_cache()
+            except Exception:
+                pass
+            log.info("Loading trained voice %s from %s", trained["name"], trained["path"])
+            # The merged model has PyTorch weights only (no ONNX graphs), so force the PyTorch
+            # backend: CUDA on the RTX machine, CPU on a Mac (fast enough: ~0.4x real time).
+            self._trained_tts = Vieneu(mode="v3turbo", backbone_repo=trained["path"], backend="pytorch",
+                                       device="cuda" if cuda_available() else "cpu")
+            self._trained_key = trained["path"]
+        audio = self._trained_tts.infer(text, voice=trained["name"], temperature=float(temperature))
+        return np.asarray(audio, dtype=np.float32)
+
     def _synthesize(self, text, preset, ref_audio, temperature):
         kw = {"temperature": float(temperature)}
         if ref_audio is not None:
@@ -135,6 +212,12 @@ class FakeEngine(BaseEngine):
             {"id": "preset:Hải Đăng", "name": "Hải Đăng", "desc": "Nam · Bắc · Phong cách tự nhiên", "kind": "preset", "featured": True},
             {"id": "preset:Trúc Ly", "name": "Trúc Ly", "desc": "Nữ · Bắc · Phong cách tự nhiên", "kind": "preset", "featured": True},
         ]
+
+    def can_use_trained(self) -> bool:
+        return True
+
+    def _synthesize_trained(self, text, trained, temperature):
+        return self._synthesize(text, None, None, temperature)
 
     def _synthesize(self, text, preset, ref_audio, temperature):
         dur = max(1.0, len(text) / 14)

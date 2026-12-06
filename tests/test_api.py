@@ -67,3 +67,23 @@ def test_password(tmp_path):
     tok = c.post("/api/login", json={"password": "bimat"}).json()["token"]
     assert c.get("/api/voices", headers={"Authorization": f"Bearer {tok}"}).status_code == 200
     assert c.get(f"/api/history?token={tok}").status_code == 200
+
+
+def test_trained_voice(tmp_path):
+    import json
+
+    d = tmp_path / "trained" / "giong-cua-toi"
+    (d / "model").mkdir(parents=True)
+    (d / "model" / "voices_v3_turbo.json").write_text("{}", encoding="utf-8")
+    (d / "info.json").write_text(json.dumps({"name": "Giọng của tôi", "slug": "giong-cua-toi", "minutes": 18.5}),
+                                 encoding="utf-8")
+    (tmp_path / "trained" / "half-done").mkdir()  # a run that never finished is ignored
+    c = client(tmp_path)
+    trained = c.get("/api/voices").json()["trained"]
+    assert [v["id"] for v in trained] == ["trained:giong-cua-toi"]
+    assert trained[0]["usable"] is True and "path" not in trained[0]
+    r = c.post("/api/tts", json={"text": "Xin chào", "voice_id": "trained:giong-cua-toi"})
+    assert r.status_code == 200, r.text
+    assert r.json()["voice"] == "Giọng của tôi"
+    assert c.post("/api/tts", json={"text": "hi", "voice_id": "trained:khong-co"}).status_code == 404
+    assert c.post("/api/tts", json={"text": "hi", "voice_id": "trained:../../x"}).status_code == 404

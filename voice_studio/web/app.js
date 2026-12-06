@@ -18,7 +18,7 @@ const store = {
   set(k, v) { try { localStorage.setItem('vs-' + k, JSON.stringify(v)); } catch {} }
 };
 const st = {
-  token: store.get('token', ''), status: null, presets: [], custom: [], hist: [],
+  token: store.get('token', ''), status: null, presets: [], custom: [], trained: [], hist: [],
   voice: store.get('voice', null), tab: store.get('tab', 'custom'), busy: false,
   take: null, buffers: new Map(), refBlob: null
 };
@@ -85,32 +85,35 @@ async function pollStatus() {
 // ---------- voices ----------
 async function loadVoices() {
   const j = await getJSON('/api/voices');
-  st.presets = j.presets; st.custom = j.custom;
-  const all = [...st.custom, ...st.presets];
-  if (!all.find(v => v.id === st.voice)) st.voice = (st.custom[0] || st.presets[0] || {}).id || null;
+  st.presets = j.presets; st.custom = j.custom; st.trained = j.trained || [];
+  const all = [...st.trained.filter(v => v.usable), ...st.custom, ...st.presets];
+  if (!all.find(v => v.id === st.voice)) st.voice = (all[0] || {}).id || null;
   if (!st.custom.length && st.tab === 'custom' && st.presets.length) st.tab = 'preset';
   renderVoices();
 }
 function renderVoices() {
   for (const b of $('tabs').children) b.setAttribute('aria-selected', b.dataset.t === st.tab);
   const q = $('vsearch').value.trim().toLowerCase();
-  const list = (st.tab === 'custom' ? st.custom : st.presets)
+  const list = (st.tab === 'custom' ? st.custom : st.tab === 'trained' ? st.trained : st.presets)
     .filter(v => !q || (v.name + ' ' + (v.desc || '')).toLowerCase().includes(q));
-  $('vcount').textContent = `${st.custom.length} giọng clone · ${st.presets.length} có sẵn`;
+  $('vcount').textContent = `${st.custom.length} clone · ${st.trained.length} đã train · ${st.presets.length} có sẵn`;
   if (!list.length) {
     $('voices').innerHTML = `<p class="none">${st.tab === 'custom'
       ? (q ? 'Không có giọng nào khớp.' : 'Chưa có giọng clone nào. Mở mục “Clone giọng mới” bên dưới để thêm giọng của bạn.')
+      : st.tab === 'trained' ? (q ? 'Không có giọng nào khớp.' : 'Chưa có giọng đã train. Thu 10–30 phút giọng rồi train trên máy có GPU NVIDIA (xem README, mục Train giọng).')
       : (st.status?.state === 'ready' ? 'Không có giọng nào khớp.' : 'Đang nạp danh sách giọng…')}</p>`;
     return;
   }
   $('voices').innerHTML = list.map((v, i) => {
-    const sub = v.kind === 'custom' ? `Clone · mẫu ${v.duration} giây${v.source ? ' · từ ' + v.source : ''}` : (v.desc || '');
+    const sub = v.kind === 'custom' ? `Clone · mẫu ${v.duration} giây${v.source ? ' · từ ' + v.source : ''}`
+      : v.kind === 'trained' && !v.usable ? 'Cần cài thêm: bash scripts/install.sh --trained' : (v.desc || '');
     const acts = v.kind === 'custom' ? `<span class="vact">
         <button type="button" class="icon" data-sample="${esc(v.id)}" title="Nghe giọng mẫu">▶</button>
         <a class="icon" href="${esc(withToken('/api/voices/' + v.id + '/export'))}" download title="Xuất file .zip để mang sang máy khác" style="display:grid;place-items:center;text-decoration:none">⇩</a>
         <button type="button" class="icon" data-delv="${esc(v.id)}" title="Xoá giọng">✕</button></span>`
       : (v.featured ? '<span class="vs">Nổi bật</span>' : '');
-    return `<div class="voice" role="radio" tabindex="0" data-v="${esc(v.id)}" aria-checked="${v.id === st.voice}">
+    const off = v.kind === 'trained' && !v.usable;
+    return `<div class="voice${off ? ' off' : ''}" role="radio" tabindex="0" data-v="${esc(v.id)}" aria-checked="${v.id === st.voice}"${off ? ' aria-disabled="true"' : ''}>
       <span class="av" style="background:${COLORS[i % COLORS.length]}">${esc((v.name.trim()[0] || '?').toUpperCase())}</span>
       <span><span class="vn">${esc(v.name)}</span><br><span class="vs">${esc(sub)}</span></span>${acts}</div>`;
   }).join('');
@@ -127,7 +130,7 @@ $('voices').addEventListener('click', async e => {
     return;
   }
   if (smp) { playUrl('sample:' + smp.dataset.sample, '/api/voices/' + smp.dataset.sample + '/sample'); return; }
-  const card = e.target.closest('[data-v]'); if (!card) return;
+  const card = e.target.closest('[data-v]'); if (!card || card.getAttribute('aria-disabled') === 'true') return;
   st.voice = card.dataset.v; store.set('voice', st.voice); renderVoices(); updateGo();
 });
 $('voices').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('[data-v]')) { e.preventDefault(); e.target.click(); } });

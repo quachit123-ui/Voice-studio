@@ -1,6 +1,6 @@
 # Voice Studio
 
-Web app chuyển chữ thành giọng nói, **chạy offline trên máy của bạn**. Hỗ trợ tiếng Việt và tiếng Anh, có 25 giọng có sẵn và **clone giọng của bạn** từ đoạn ghi âm 3–8 giây.
+Web app chuyển chữ thành giọng nói, **chạy offline trên máy của bạn**. Hỗ trợ tiếng Việt và tiếng Anh, có 25 giọng có sẵn, **clone giọng của bạn** từ đoạn ghi âm 3–8 giây, và **train riêng giọng của bạn** từ 10–30 phút ghi âm để giống nhất.
 
 Model: [VieNeu-TTS v3 Turbo](https://github.com/pnnbao97/VieNeu-TTS), giấy phép Apache-2.0, dùng thương mại được.
 
@@ -66,6 +66,73 @@ Muốn tắt: đóng cửa sổ terminal, hoặc bấm `Ctrl + C`.
 
 Để giọng clone giống nhất: phòng yên tĩnh, một người nói, không nhạc nền, đọc đúng kiểu giọng bạn muốn máy nói.
 
+## Train giọng của bạn (giống nhất)
+
+Clone từ 5–8 giây cho giọng gần giống. Muốn **giống hẳn** (ngữ điệu, cách ngắt nghỉ, chất giọng), hãy train riêng một model từ **10–30 phút** ghi âm của bạn (fine-tune LoRA).
+
+| Việc | Máy RTX (Windows) | Mac M2 |
+|---|---|---|
+| Train | Có, khoảng 20–90 phút | Không (cần GPU NVIDIA) |
+| Dùng giọng đã train | Có (GPU) | Có (CPU), sau khi cài thêm PyTorch |
+
+### 1. Thu âm
+
+Một người nói, phòng yên tĩnh, cùng một micro, cùng khoảng cách. Đọc **100–300 câu**, mỗi câu **3–15 giây**, tổng **10–30 phút**. Đọc đúng giọng bạn muốn máy nói, cả tiếng Việt lẫn tiếng Anh nếu bạn cần cả hai.
+
+Đặt file vào thư mục `data\dataset` trong voice-studio như sau:
+
+```
+data\dataset\
+  metadata.csv
+  raw_audio\
+    cau001.wav
+    cau002.wav
+    ...
+```
+
+`metadata.csv` (lưu dạng UTF-8), mỗi dòng là tên file, dấu `|`, rồi đúng câu đã đọc trong file đó:
+
+```
+cau001.wav|Hôm nay trời Hà Nội se lạnh, gió mùa đông bắc tràn về.
+cau002.wav|Tôi thường uống một ly cà phê sữa đá vào mỗi buổi sáng.
+```
+
+Chữ phải khớp chính xác với lời trong file (kể cả số đọc thế nào thì viết thế ấy, ví dụ "hai nghìn không trăm hai mươi sáu"). Câu sai chữ sẽ dạy model đọc sai.
+
+### 2. Cài công cụ train (chỉ một lần, máy RTX)
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\setup_finetune.ps1
+```
+
+### 3. Train
+
+```powershell
+scripts\train_voice.bat --name "Giọng của tôi" --dataset data\dataset
+```
+
+Lệnh này kiểm tra dữ liệu (báo câu quá ngắn, quá dài, thiếu file), chuẩn bị dữ liệu, train trên GPU rồi đóng gói giọng vào `data\trained\giong-cua-toi\`. Chế độ tiết kiệm VRAM được bật sẵn cho GPU 6 GB.
+
+Muốn chỉ kiểm tra dữ liệu trước khi train, thêm `--prepare-only`.
+Nếu giọng chưa đủ giống, train lại với `--epochs 4` hoặc `--r 32`. Nếu giọng bị méo hoặc lặp từ, giảm về `--epochs 2`.
+
+### 4. Dùng
+
+Khởi động lại Voice Studio. Giọng mới nằm ở tab **Đã train**.
+
+### Dùng giọng đã train trên Mac
+
+1. Chép nguyên thư mục `data\trained\giong-cua-toi` từ máy RTX sang `data/trained/` trong voice-studio trên Mac (khoảng 300 MB, chép bằng USB, AirDrop hoặc Google Drive). Có thể xoá thư mục con `runs` trước khi chép, nó chỉ là bản nháp lúc train.
+2. Trên Mac, cài thêm PyTorch (một lần, cần mạng):
+
+   ```bash
+   bash scripts/install.sh --trained
+   ```
+
+3. Chạy `./scripts/run.sh` như thường lệ. Câu đầu tiên với giọng đã train chờ vài giây để nạp model.
+
+Khi cập nhật bản mới trên Mac, nhớ chạy lại `bash scripts/install.sh --trained` (có `--trained`), nếu không PyTorch sẽ bị gỡ.
+
 ## Cập nhật lên bản mới
 
 ```bash
@@ -103,6 +170,8 @@ Terminal sẽ in địa chỉ để mở từ máy khác. Lưu ý: trình duyệ
 - **Chạy offline báo thiếu model:** chạy lại script cài đặt một lần khi có mạng.
 - **Windows chặn script:** dùng đúng lệnh `powershell -ExecutionPolicy Bypass -File ...` như ở trên.
 - **Cổng 7861 đã bị dùng:** chạy với `--port 7862`.
+- **Giọng đã train bị mờ trên Mac, ghi "Cần cài thêm":** chạy `bash scripts/install.sh --trained`.
+- **Train báo hết VRAM (out of memory):** đóng các app dùng GPU (game, trình duyệt nhiều tab), rồi train lại.
 
 ## Dành cho lập trình viên
 
@@ -119,6 +188,8 @@ Chạy giao diện mà không cần model (tạo tiếng bíp thay cho giọng n
 ```bash
 VS_ENGINE=fake uv run voice-studio
 ```
+
+Train giọng: `uv run voice-studio-train --help`. Cần GPU NVIDIA, dùng script fine-tune của VieNeu-TTS (được tải vào `tools/`, ghim một commit đã thử).
 
 API: `GET /api/status`, `GET/POST /api/voices`, `POST /api/tts`, `GET /api/history`, `GET /api/history/{id}/audio`. Xem chi tiết tại `http://127.0.0.1:7861/docs`.
 

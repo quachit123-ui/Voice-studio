@@ -137,6 +137,7 @@ def read_ref_clip(data: bytes) -> tuple[np.ndarray, int]:
 def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[BaseEngine] = None) -> FastAPI:
     store = Store(data_dir)
     eng = engine or make_engine(os.getenv("VS_ENGINE", "vieneu"))
+    eng.data_dir = data_dir
     token = token_for(password) if password else None
 
     @asynccontextmanager
@@ -174,7 +175,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
 
     @app.get("/api/voices", dependencies=[Depends(auth)])
     def voices() -> dict:
-        return {"presets": eng.presets(), "custom": store.list_voices()}
+        trained = [{k: v for k, v in t.items() if k != "path"} for t in eng.trained()]
+        return {"presets": eng.presets(), "custom": store.list_voices(), "trained": trained}
 
     @app.post("/api/voices", dependencies=[Depends(auth)])
     def add_voice(name: str = Form(..., min_length=1, max_length=60), file: UploadFile = File(...)) -> dict:
@@ -244,8 +246,13 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         text = body.text.strip()
         if not text:
             raise HTTPException(400, "Văn bản trống")
-        preset, ref, voice_name = None, None, body.voice_id
-        if body.voice_id.startswith("preset:"):
+        preset, ref, trained, voice_name = None, None, None, body.voice_id
+        if body.voice_id.startswith("trained:"):
+            trained = next((t for t in eng.trained() if t["id"] == body.voice_id), None)
+            if trained is None:
+                raise HTTPException(404, "Không tìm thấy giọng đã train")
+            voice_name = trained["name"]
+        elif body.voice_id.startswith("preset:"):
             preset = voice_name = body.voice_id.split(":", 1)[1]
         else:
             d = store.voice_dir(body.voice_id)
@@ -253,7 +260,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             voice_name = json.loads((d / "meta.json").read_text(encoding="utf-8")).get("name", body.voice_id)
         t = time.time()
         try:
-            audio = eng.synthesize(text, preset=preset, ref_audio=ref, temperature=body.temperature)
+            audio = eng.synthesize(text, preset=preset, ref_audio=ref, trained=trained, temperature=body.temperature)
         except RuntimeError as e:
             raise HTTPException(503, str(e))
         except ValueError as e:
