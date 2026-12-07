@@ -25,6 +25,9 @@ log = logging.getLogger("voice_studio")
 # One generation at a time across every engine: on a 6 GB GPU two models working at once run
 # out of memory, and on a CPU they would only slow each other down.
 GEN_LOCK = threading.Lock()
+# One model load at a time: transformers/accelerate patch torch globally while loading
+# (meta-device init), so two loads in parallel threads leave meta tensors in each other.
+LOAD_LOCK = threading.Lock()
 
 
 def cuda_available() -> bool:
@@ -155,9 +158,10 @@ class BaseEngine:
         threading.Thread(target=self._load_safe, daemon=True, name=f"load-{self.key}").start()
 
     def _load_safe(self) -> None:
-        t = time.time()
         try:
-            self._load()
+            with LOAD_LOCK:
+                t = time.time()
+                self._load()
             self.state = "ready"
             log.info("Engine %s ready on %s in %.1fs", self.name, self.device, time.time() - t)
         except Exception as e:  # surfaced in /api/status
