@@ -100,6 +100,14 @@ def test_long_text_runs_as_a_background_job(tmp_path):
     assert c.post("/api/jobs", json={"text": "Hi.", "voice_id": "preset:Hải Đăng", "engine": "qwen"}).status_code == 400
 
 
+def test_system_meters(tmp_path):
+    c, _ = client(tmp_path)
+    m = c.get("/api/system").json()
+    assert m["cpu"]["name"] and 0 <= m["cpu"]["percent"] <= 100 and m["cpu"]["threads"] >= 1
+    assert 0 < m["ram"]["used_gb"] <= m["ram"]["total_gb"]
+    assert m["gpu"] is None or m["gpu"]["used_gb"] <= m["gpu"]["total_gb"]
+
+
 def test_sentences_per_batch_setting(tmp_path):
     c, engines = client(tmp_path)
     q = lambda: next(e for e in c.get("/api/status").json()["engines"] if e["id"] == "qwen")["batch"]

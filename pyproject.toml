@@ -16,6 +16,7 @@ dependencies = [
     "python-multipart>=0.0.9",
     "soundfile",
     "numpy",
+    "psutil",  # CPU / RAM meter in the page
     # English voice: Qwen3-TTS (pins transformers 4.57.3, which VieNeu and its fine-tune scripts work with)
     "qwen-tts>=0.1.1",
     # Speech-to-text for the voice studio page and Qwen3 reference clips

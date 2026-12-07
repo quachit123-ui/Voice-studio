@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__
+from . import __version__, sysinfo
 from .dataset import SENTENCE_END, Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut
 from .jobs import CHUNK_PIECES, Job, Jobs
 from .engine import QWEN_MAX_BATCH, BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
@@ -264,6 +264,11 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             "engines": [e.info() for e in engines.values()],
             "auth_required": token is not None, "host": socket.gethostname(), "max_text": MAX_TEXT,
         }
+
+    @app.get("/api/system", dependencies=[Depends(auth)])
+    def system() -> dict:
+        """CPU, RAM and GPU load of this machine, for the meter panel."""
+        return sysinfo.snapshot()
 
     @app.post("/api/login")
     def login(body: LoginRequest) -> dict:

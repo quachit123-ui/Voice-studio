@@ -6,6 +6,28 @@ body{background:var(--bg);color:var(--ink);font:16px/1.55 "Be Vietnam Pro","Sego
 button,input,select,textarea{font:inherit;color:inherit}
 .wrap{max-width:1240px;margin:0 auto;padding-inline:max(4vw,16px)}
 .band{padding-block:clamp(20px,3vw,40px)}
+.status{position:relative}
+.chipbtn{background:none;color:inherit;font:inherit;cursor:pointer}
+.chipbtn:hover,.chipbtn[aria-expanded=true]{border-color:var(--ink)}
+.syspop{position:absolute;right:0;top:calc(100% + 8px);z-index:20;width:min(320px,calc(100vw - 32px));background:var(--pan);border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 12px 32px rgba(0,0,0,.35)}
+.syspop[hidden]{display:none}
+.syshead{display:flex;gap:10px;align-items:flex-start;margin-bottom:12px}
+.syshead b{display:block;font-size:15px}
+.syshead span:not(.sysled){font-size:13px;color:var(--mut)}
+.sysled{width:9px;height:9px;border-radius:50%;background:var(--ok);margin-top:6px;flex:none}
+.sysled.load{background:var(--warn)}.sysled.err{background:var(--red)}
+.sysmeters{display:grid;gap:8px}
+.sysm{border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg)}
+.sysm .mh{display:flex;align-items:center;gap:8px;font-weight:700;font-size:14px;color:var(--ink)}
+.sysm .mh svg{flex:none;color:var(--mut)}
+.sysm .mh .v{margin-left:auto;font-weight:400;color:var(--mut);font-size:13px}
+.sysm .ms{display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--mut);margin:4px 0 6px}
+.sysm .ms span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sysm .ms span:last-child{white-space:nowrap;flex:none}
+.sysm .ms:empty{display:none}
+.sysm .mbar{height:4px;border-radius:999px;background:var(--line);overflow:hidden}
+.sysm .mbar i{display:block;height:100%;background:var(--blue);transition:width .5s}
+.sysm .mbar i.hot{background:var(--warn)}
 .top{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding-block:14px}
 .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:19px}
 .dot{width:14px;height:14px;border-radius:50%;background:var(--red);box-shadow:0 0 0 4px color-mix(in srgb,var(--red) 22%,transparent)}

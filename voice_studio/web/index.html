@@ -16,7 +16,14 @@
     <div class="status">
       <span class="chip" id="stState"><span class="led"></span><span>Đang kết nối…</span></span>
       <span class="chip" id="stDevice">Thiết bị <b>…</b></span>
-      <span class="chip" id="stHost">Máy <b>…</b></span>
+      <button class="chip chipbtn" id="stHost" type="button" aria-expanded="false" aria-controls="sysPop">Máy <b>…</b></button>
+      <div class="syspop" id="sysPop" role="dialog" aria-label="Tài nguyên máy" hidden>
+        <div class="syshead">
+          <span class="sysled" id="sysLed"></span>
+          <div><b>Cục bộ</b><span id="sysSub">Đang đo…</span></div>
+        </div>
+        <div class="sysmeters" id="sysMeters"></div>
+      </div>
     </div>
   </header>
 </div>

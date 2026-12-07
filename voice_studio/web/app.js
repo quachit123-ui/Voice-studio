@@ -108,6 +108,53 @@ function renderEngState() {
   renderBatch();
 }
 
+// ---------- machine meters (CPU / RAM / GPU), opened from the "Máy" chip ----------
+const ICON = {
+  cpu: '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M7 7h10v10H7zM10 10h4v4h-4zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/></svg>',
+  ram: '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M3 8h18v8H3zM7 16v3M12 16v3M17 16v3M7 11v2M11 11v2M15 11v2"/></svg>',
+  gpu: '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="none" stroke="currentColor" stroke-width="1.8" d="M3 6h18v10H3zM7 16v3M3 9H1M8 10h4v3H8zM15 10h2v3h-2z"/></svg>',
+};
+let sysTimer = null;
+function meter(icon, title, value, sub, right, pct) {
+  const p = Math.max(0, Math.min(100, pct || 0));
+  const ms = sub || right ? `<span title="${esc(sub)}">${esc(sub)}</span><span>${esc(right)}</span>` : '';
+  return `<div class="sysm"><div class="mh">${ICON[icon]}${title}<span class="v">${value}</span></div>
+    <div class="ms">${ms}</div>
+    <div class="mbar"><i class="${p >= 90 ? 'hot' : ''}" style="width:${p}%"></i></div></div>`;
+}
+function sysState() {
+  const s = st.status, e = engInfo();
+  if (!s) return ['load', 'Đang kết nối…'];
+  if (e?.state === 'error') return ['err', 'Model lỗi: ' + e.error];
+  if (st.busy || s.queue) return ['load', 'Đang tạo giọng'];
+  if (e && e.state !== 'ready') return ['load', `Đang nạp ${shortName(e)}…`];
+  return ['', 'Bộ máy sẵn sàng'];
+}
+async function pollSystem() {
+  clearTimeout(sysTimer);
+  if ($('sysPop').hidden) return;
+  const [cls, sub] = sysState();
+  $('sysLed').className = 'sysled ' + cls; $('sysSub').textContent = sub;
+  try {
+    const m = await getJSON('/api/system'), c = m.cpu, r = m.ram, g = m.gpu;
+    const gb = x => (+x).toFixed(1);
+    $('sysMeters').innerHTML =
+      meter('cpu', 'CPU', `${Math.round(c.percent)}%`, c.name,
+        [c.cores && `${c.cores}C`, c.threads && `${c.threads}T`, c.ghz && `${c.ghz} GHz`].filter(Boolean).join(' / '), c.percent)
+      + meter('ram', 'RAM', `${gb(r.used_gb)} / ${gb(r.total_gb)} GB`, '', '', r.percent)
+      + (g ? meter('gpu', 'GPU', `${Math.round(g.percent)}%`, g.name, `${gb(g.used_gb)} / ${gb(g.total_gb)} GB`, g.percent)
+           : meter('gpu', 'GPU', '—', 'Không thấy GPU NVIDIA', '', 0));
+  } catch (err) { $('sysSub').textContent = err.message; }
+  sysTimer = setTimeout(pollSystem, 2000);
+}
+function toggleSys(open = $('sysPop').hidden) {
+  $('sysPop').hidden = !open; $('stHost').setAttribute('aria-expanded', open);
+  if (open) pollSystem(); else clearTimeout(sysTimer);
+}
+$('stHost').addEventListener('click', e => { e.stopPropagation(); toggleSys(); });
+document.addEventListener('click', e => { if (!$('sysPop').hidden && !$('sysPop').contains(e.target)) toggleSys(false); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('sysPop').hidden) { toggleSys(false); $('stHost').focus(); } });
+
 // ---------- sentences per batch (Qwen3): a machine setting kept on the server ----------
 function renderBatch() {
   const b = engInfo()?.batch, knob = $('batchKnob');
