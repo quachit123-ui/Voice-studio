@@ -7,7 +7,7 @@ rem Right after installing, this window may not see uv on PATH yet: fall back to
 set "UV=uv"
 where uv >nul 2>nul || set "UV=%USERPROFILE%\.local\bin\uv.exe"
 if not exist ".venv\Scripts\python.exe" (
-  echo Chua cai dat. Hay nhap dup 1-CAI-DAT.bat truoc.
+  echo Chua cai dat. Hay nhap dup WINDOWS-1-CAI-DAT.bat truoc.
   pause
   exit /b 1
 )
@@ -15,6 +15,6 @@ start "" /min cmd /c "timeout /t 5 >nul & start http://127.0.0.1:7861"
 "%UV%" run --no-sync voice-studio %*
 if errorlevel 1 (
   echo.
-  echo Neu loi "model not found", hay chay lai 1-CAI-DAT.bat khi co mang.
+  echo Neu loi "model not found", hay chay lai WINDOWS-1-CAI-DAT.bat khi co mang.
   pause
 )

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Voice Studio - cài đặt trên macOS (Apple Silicon) và Linux.
-# Nhấp đúp 1-CAI-DAT.command (Mac), hoặc chạy trong thư mục voice-studio:  bash scripts/install.sh
+# Nhấp đúp MAC-1-CAI-DAT.command (Mac), hoặc chạy trong thư mục voice-studio:  bash scripts/install.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -41,10 +41,10 @@ echo "Tải model: VieNeu (tiếng Việt), Qwen3-TTS (tiếng Anh), Whisper (nh
 uv run --no-sync python -m voice_studio.setup_models
 
 chmod +x scripts/run.sh 2>/dev/null || true
-chmod +x 2-CHAY.command 1-CAI-DAT.command 2>/dev/null || true
+chmod +x MAC-2-CHAY.command MAC-1-CAI-DAT.command 2>/dev/null || true
 echo
 if [[ "$(uname)" == "Darwin" ]]; then
-  echo "Xong! Mở Voice Studio bằng cách nhấp đúp 2-CHAY.command"
+  echo "Xong! Mở Voice Studio bằng cách nhấp đúp MAC-2-CHAY.command"
 else
   echo "Xong! Chạy Voice Studio bằng:  ./scripts/run.sh"
 fi

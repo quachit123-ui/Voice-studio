@@ -6,7 +6,7 @@ bash scripts/install.sh
 status=$?
 echo
 if [ "$status" -ne 0 ]; then
-  echo "Cài đặt chưa xong (xem dòng LỖI ở trên). Sửa lỗi rồi nhấp đúp lại 1-CAI-DAT.command:"
+  echo "Cài đặt chưa xong (xem dòng LỖI ở trên). Sửa lỗi rồi nhấp đúp lại MAC-1-CAI-DAT.command:"
   echo "phần đã tải sẽ không tải lại."
 fi
 read -n 1 -s -r -p "Bấm phím bất kỳ để đóng cửa sổ này..."

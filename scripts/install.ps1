@@ -1,5 +1,5 @@
 # Voice Studio - cai dat tren Windows
-# Nhap dup 1-CAI-DAT.bat o thu muc goc, hoac chay trong PowerShell tai thu muc voice-studio:
+# Nhap dup WINDOWS-1-CAI-DAT.bat o thu muc goc, hoac chay trong PowerShell tai thu muc voice-studio:
 #   powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 # (File nay de khong dau: PowerShell 5.1 doc file .ps1 khong BOM theo bang ma ANSI.)
 # "Continue", not "Stop": in PowerShell 5.1 a program writing to stderr (uv's progress, Python warnings)
@@ -10,7 +10,7 @@ Set-Location (Split-Path $PSScriptRoot -Parent)
 function Fail($msg) {
     Write-Host ""
     Write-Host "LOI: $msg" -ForegroundColor Red
-    Write-Host "Cai dat chua xong. Sua loi tren roi chay lai 1-CAI-DAT.bat (cac phan da tai se khong tai lai)." -ForegroundColor Red
+    Write-Host "Cai dat chua xong. Sua loi tren roi chay lai WINDOWS-1-CAI-DAT.bat (cac phan da tai se khong tai lai)." -ForegroundColor Red
     exit 1
 }
 
@@ -67,9 +67,9 @@ if ($gpu) {
         Write-Host "GPU san sang (CUDA)." -ForegroundColor Green
     } else {
         Write-Host "Canh bao: co GPU NVIDIA nhung PyTorch khong dung duoc CUDA. App se chay bang CPU (cham)." -ForegroundColor Yellow
-        Write-Host "Thu cap nhat driver NVIDIA moi nhat roi chay lai 1-CAI-DAT.bat." -ForegroundColor Yellow
+        Write-Host "Thu cap nhat driver NVIDIA moi nhat roi chay lai WINDOWS-1-CAI-DAT.bat." -ForegroundColor Yellow
     }
 }
 
 Write-Host ""
-Write-Host "Xong! Mo Voice Studio bang cach nhap dup 2-CHAY.bat" -ForegroundColor Green
+Write-Host "Xong! Mo Voice Studio bang cach nhap dup WINDOWS-2-CHAY.bat" -ForegroundColor Green
