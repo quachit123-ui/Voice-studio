@@ -25,9 +25,11 @@ log = logging.getLogger("voice_studio")
 # One generation at a time across every engine: on a 6 GB GPU two models working at once run
 # out of memory, and on a CPU they would only slow each other down.
 GEN_LOCK = threading.Lock()
-# One model load at a time: transformers/accelerate patch torch globally while loading
-# (meta-device init), so two loads in parallel threads leave meta tensors in each other.
-LOAD_LOCK = threading.Lock()
+# Loads take GEN_LOCK too, so a load never overlaps another load or a generation:
+# - transformers/accelerate patch torch globally while loading (meta-device init), so two loads
+#   in parallel threads leave meta tensors in each other;
+# - VieNeu's warm-up captures CUDA graphs, and any GPU work in another thread during the capture
+#   fails ("operation not permitted when stream is capturing").
 
 
 def cuda_available() -> bool:
@@ -159,7 +161,7 @@ class BaseEngine:
 
     def _load_safe(self) -> None:
         try:
-            with LOAD_LOCK:
+            with GEN_LOCK:
                 t = time.time()
                 self._load()
             self.state = "ready"
@@ -347,6 +349,17 @@ def qwen_choice() -> tuple[str, str, str]:
     return model, device, dtype
 
 
+def qwen_sampling(slider: float) -> dict:
+    """Map the UI "variation" slider (0.5-1.1, tuned for VieNeu) to Qwen3 sampling settings.
+
+    Qwen3's own default is temperature 0.9 with no top-p cut; past that the talker drifts into
+    garbled, broken audio. Keep the slider's range inside 0.6-0.95 and trim the unlikely tail.
+    """
+    t = min(max(float(slider), 0.5), 1.1)
+    return {"temperature": round(0.6 + (t - 0.5) * (0.95 - 0.6) / 0.6, 3), "top_p": 0.9,
+            "subtalker_temperature": 0.8, "subtalker_top_p": 0.9}
+
+
 class QwenEngine(BaseEngine):
     key = "qwen"
     lang_note = "Tiếng Anh (không đọc tiếng Việt)"
@@ -405,7 +418,7 @@ class QwenEngine(BaseEngine):
             batch = pieces[i:i + 4]
             wavs, sr = self.model.generate_voice_clone(text=batch, language=[self.language] * len(batch),
                                                        voice_clone_prompt=prompt * len(batch),
-                                                       temperature=float(temperature))
+                                                       **qwen_sampling(temperature))
             for w in wavs:
                 out += [np.asarray(w, dtype=np.float32).reshape(-1), np.zeros(int(0.25 * sr), np.float32)]
         self.sample_rate = int(sr)
