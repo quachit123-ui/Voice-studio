@@ -272,7 +272,7 @@ $('vimport').addEventListener('change', async () => {
 // ---------- text ----------
 const txt = $('txt');
 function updCount() {
-  const t = txt.value; $('count').textContent = `${t.length} / ${st.status?.max_text || 3000}`;
+  const t = txt.value; $('count').textContent = `${t.length} / ${st.status?.max_text || 30000}`;
   const vi = VI_RE.test(t);
   $('detected').textContent = !t.trim() ? '' : st.engine === 'qwen' && vi
     ? 'Văn bản có tiếng Việt: Qwen3 không đọc được tiếng Việt, hãy chuyển sang VieNeu.'
@@ -292,24 +292,74 @@ function updateGo() {
   $('goLabel').textContent = st.busy ? 'Đang tạo…' : ready ? 'Tạo giọng' : e?.state === 'error' ? 'Model lỗi' : `Đang nạp ${e ? shortName(e) : 'model'}…`;
 }
 
-// ---------- generate ----------
+// ---------- generate: a background job on the server, read chunk by chunk ----------
+// The page only follows its progress, so it can be closed and opened again while the job runs.
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const fmtDur = s => s < 60 ? `${Math.max(1, Math.round(s))} giây` : s < 3600 ? `${Math.round(s / 60)} phút`
+  : `${Math.floor(s / 3600)} giờ ${Math.round((s % 3600) / 60)} phút`;
+
 async function generate() {
   if ($('go').disabled) return;
-  st.busy = true; updateGo(); stopAudio();
-  $('busy').hidden = false; $('empty').hidden = true;
-  const t0 = Date.now();
-  const tick = setInterval(() => {
-    const q = st.status?.queue > 1 ? ` · đang chờ ${st.status.queue - 1} lượt trước` : '';
-    $('busyText').textContent = `Đang tạo giọng… ${((Date.now() - t0) / 1000).toFixed(0)} giây${q}`;
-  }, 250);
+  stopAudio();
+  st.busy = true; updateGo();
   try {
-    const entry = await getJSON('/api/tts', { method: 'POST', json: { text: txt.value, voice_id: st.voice, engine: st.engine, temperature: +$('temp').value } });
-    st.hist.unshift(entry); renderHist();
-    await setTake(entry); playEntry(entry);
-    toast(`Xong: ${entry.duration.toFixed(1)} giây âm thanh trong ${entry.took.toFixed(1)} giây.`, true);
-  } catch (err) { toast(err.message); }
-  finally { clearInterval(tick); st.busy = false; $('busy').hidden = true; if (!st.take) $('empty').hidden = false; updateGo(); }
+    const job = await getJSON('/api/jobs', { method: 'POST', json: { text: txt.value, voice_id: st.voice, engine: st.engine, temperature: +$('temp').value } });
+    trackJob(job);
+  } catch (err) { toast(err.message); st.busy = false; updateGo(); }
 }
+
+function showJob(j) {
+  $('busy').hidden = false; $('empty').hidden = true;
+  $('jobBar').style.width = (j.total ? 100 * j.done / j.total : 0) + '%';
+  $('jobSpin').hidden = j.state === 'error';
+  $('busyText').textContent =
+    j.state === 'queued' ? 'Đang chờ đến lượt…'
+    : j.state === 'running' ? `Đang tạo giọng… đoạn ${Math.min(j.done + 1, j.total)}/${j.total}` + (j.eta != null ? ` · còn khoảng ${fmtDur(j.eta)}` : '')
+    : j.state === 'error' ? `Dừng ở đoạn ${j.done + 1}/${j.total}: ${j.error}` : '';
+  $('jobCancel').hidden = !['queued', 'running', 'error'].includes(j.state);
+  $('jobRetry').hidden = j.state !== 'error';
+}
+
+function endJob() {
+  st.job = null; st.busy = false; store.set('job', null);
+  $('busy').hidden = true; if (!st.take) $('empty').hidden = false; updateGo();
+}
+
+async function trackJob(j) {
+  st.job = j; st.busy = true; store.set('job', j.id); updateGo();
+  while (st.job && st.job.id === j.id) {
+    if (j.state === 'done') {
+      const e = j.entry; endJob();
+      if (!st.hist.some(h => h.id === e.id)) { st.hist.unshift(e); renderHist(); }
+      await setTake(e); playEntry(e);
+      toast(`Xong: ${fmt(e.duration)} âm thanh trong ${fmtDur(e.took)}.`, true);
+      return;
+    }
+    if (j.state === 'cancelled') { endJob(); toast('Đã huỷ.'); return; }
+    showJob(j);
+    await sleep(j.state === 'error' ? 3000 : 1000);
+    try { j = await getJSON(`/api/jobs/${j.id}`); if (st.job?.id === j.id) st.job = j; }
+    catch (err) { if (/Không tìm thấy/.test(err.message)) { endJob(); return; } }  // otherwise: keep trying
+  }
+}
+
+async function resumeJob() {  // a job started earlier (maybe from another tab) is still running
+  try {
+    const list = await getJSON('/api/jobs'), mine = store.get('job', null);
+    const j = list.find(x => x.id === mine && x.state === 'done')
+      || list.find(x => ['queued', 'running', 'error'].includes(x.state));
+    if (j && !st.job) trackJob(j);
+  } catch {}
+}
+
+$('jobCancel').addEventListener('click', async () => {
+  if (!st.job) return;
+  try { st.job = await getJSON(`/api/jobs/${st.job.id}/cancel`, { method: 'POST' }); showJob(st.job); } catch (err) { toast(err.message); }
+});
+$('jobRetry').addEventListener('click', async () => {
+  if (!st.job) return;
+  try { st.job = await getJSON(`/api/jobs/${st.job.id}/retry`, { method: 'POST' }); showJob(st.job); } catch (err) { toast(err.message); }
+});
 $('go').addEventListener('click', generate);
 txt.addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(); } });
 
@@ -423,5 +473,5 @@ async function loadAll() {
 }
 txt.value = store.get('draft', '') || PRESET_TEXTS[0];
 setCloneEngine(st.engine); tempLabel(); updCount(); renderVoices(); renderHist(); updPlayBtn();
-pollStatus().then(loadAll);
+pollStatus().then(loadAll).then(resumeJob);
 }

@@ -6,7 +6,7 @@ import numpy as np
 import soundfile as sf
 from fastapi.testclient import TestClient
 
-from voice_studio.dataset import Word, segment_words, trim_silence
+from voice_studio.dataset import Word, segment_words, sentence_cut, trim_silence
 from voice_studio.engine import FakeEngine, split_text
 from voice_studio.server import create_app
 
@@ -78,6 +78,64 @@ def test_qwen_clone_without_text_is_transcribed(tmp_path):
     # VieNeu clones do not need a transcript, so none is made.
     v2 = c.post("/api/voices", data={"name": "Việt"}, files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
     assert v2["engine"] == "vieneu" and "ref_text" not in v2
+
+
+def job_state(c, jid, want, timeout=30.0):
+    return wait_for(lambda: (j := c.get(f"/api/jobs/{jid}").json())["state"] == want and j, timeout)
+
+
+def test_long_text_runs_as_a_background_job(tmp_path):
+    c, engines = client(tmp_path)
+    text = "Đây là một câu thử để chia đoạn cho văn bản dài. " * 90  # ~4500 chars: over the /api/tts limit
+    assert c.post("/api/tts", json={"text": text, "voice_id": "preset:Hải Đăng"}).status_code == 422
+    j = c.post("/api/jobs", json={"text": text, "voice_id": "preset:Hải Đăng"}).json()
+    assert j["total"] >= 4 and j["state"] in ("queued", "running")
+    done = job_state(c, j["id"], "done")
+    assert done["done"] == done["total"] and done["entry"]["text"] == text.strip()
+    assert c.get("/api/history").json()[0]["id"] == done["entry"]["id"]
+    assert c.get(f"/api/history/{done['entry']['id']}/audio").status_code == 200
+    assert not (tmp_path / "jobs" / j["id"]).exists()  # chunk files are cleaned up
+    assert c.post("/api/jobs", json={"text": "a" * 30001, "voice_id": "preset:Hải Đăng"}).status_code == 422
+    # Qwen3 has no presets: refused up front, not when the job runs.
+    assert c.post("/api/jobs", json={"text": "Hi.", "voice_id": "preset:Hải Đăng", "engine": "qwen"}).status_code == 400
+
+
+def test_failed_job_retries_from_the_failed_chunk(tmp_path):
+    c, engines = client(tmp_path)
+    fake = engines["vieneu"]
+    real, calls = fake._synthesize, []
+
+    def flaky(text, *a):
+        calls.append(text)
+        if len(calls) in (2, 3):  # chunk 2 fails twice: past its one automatic retry
+            raise RuntimeError("GPU hiccup")
+        return real(text, *a)
+
+    fake._synthesize = flaky
+    text = "Câu số một của bài. " * 40
+    j = c.post("/api/jobs", json={"text": text, "voice_id": "preset:Hải Đăng"}).json()
+    err = job_state(c, j["id"], "error")
+    assert err["done"] == 1 and "Đoạn 2/" in err["error"]
+    before = len(calls)
+    assert c.post(f"/api/jobs/{j['id']}/retry").json()["state"] in ("queued", "running")
+    done = job_state(c, j["id"], "done")
+    assert len(calls) - before == done["total"] - 1  # chunk 1 was not read again
+    # Cancelling a queued or failed job works; a finished one stays finished.
+    assert c.post(f"/api/jobs/{j['id']}/cancel").json()["state"] == "done"
+
+
+def test_sentence_cut_ends_reference_after_a_full_sentence():
+    def words(*items):
+        return [Word(s, e, t) for s, e, t in items]
+
+    # Already ends a sentence: keep the whole clip.
+    assert sentence_cut(words((0, 1, " Hello"), (1.2, 2, " there."))) is None
+    # Stops mid-sentence: cut between the last full sentence and the next word.
+    got = sentence_cut(words((0, 1, " Look"), (1.2, 4, " family."), (4.4, 5, " At"), (5.2, 6, " its")))
+    assert got == (4.2, "Look family.")
+    # No full sentence long enough: clone from the voice alone.
+    assert sentence_cut(words((0, 1, " Short."), (1.2, 2, " and"), (2.2, 3, " cut"))) == (0.0, "")
+    assert sentence_cut(words((0, 1, " no"), (1.2, 5, " stop"))) == (0.0, "")
 
 
 def test_split_text_keeps_pieces_short():

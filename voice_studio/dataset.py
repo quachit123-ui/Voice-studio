@@ -312,6 +312,27 @@ def _add_cuda_dll_dirs() -> None:
         pass
 
 
+SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*$")
+
+
+def sentence_cut(words: list[Word], min_len: float = 3.0) -> Optional[tuple[float, str]]:
+    """Where to end a voice-cloning reference so that it stops after a full sentence.
+
+    Qwen3 speaks on from the end of its reference, so a clip cut mid-sentence ("...controlled by its")
+    bleeds into the first word of every piece it reads ("its. At its" comes out as "sat its").
+    Returns None when the clip already ends a sentence, (seconds, text) to cut it after its last full
+    sentence, or (0.0, "") when it has no full sentence of at least `min_len` seconds.
+    """
+    if not words or SENTENCE_END.search(words[-1].text.strip()):
+        return None
+    ends = [i for i, w in enumerate(words) if SENTENCE_END.search(w.text.strip())]
+    if not ends or words[ends[-1]].end < min_len:
+        return 0.0, ""
+    i = ends[-1]
+    cut = (words[i].end + words[i + 1].start) / 2
+    return cut, re.sub(r"\s+", " ", "".join(w.text for w in words[: i + 1])).strip()
+
+
 class Transcriber:
     """faster-whisper, loaded on first use and unloaded when the import queue is empty."""
 
@@ -370,6 +391,19 @@ class Transcriber:
             finally:
                 self.unload()
 
+    def clip_words(self, path: Path) -> list[Word]:
+        """Words of a short reference clip with their timings (to cut it after a full sentence)."""
+        from faster_whisper.audio import decode_audio
+
+        with self._clip_lock:
+            self.load()
+            try:
+                segs, _info = self.model.transcribe(decode_audio(str(path), sampling_rate=16_000), beam_size=5,
+                                                    condition_on_previous_text=False, word_timestamps=True)
+                return [Word(w.start, w.end, w.word, w.probability) for s in segs for w in (s.words or [])]
+            finally:
+                self.unload()
+
     def run(self, path: Path, progress: Callable[[float, float], None]) -> tuple[np.ndarray, int, list[Word]]:
         from faster_whisper.audio import decode_audio
 
@@ -402,6 +436,9 @@ class FakeTranscriber(Transcriber):
 
     def transcribe_clip(self, path: Path) -> str:
         return "Lời mẫu nhận dạng tự động."
+
+    def clip_words(self, path: Path) -> list[Word]:
+        return [Word(0.5 * i, 0.5 * i + 0.4, " " + w) for i, w in enumerate(self.transcribe_clip(path).split())]
 
     def run(self, path, progress):
         try:

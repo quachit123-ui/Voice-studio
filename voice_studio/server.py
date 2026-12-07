@@ -28,12 +28,14 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__
-from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber
+from .dataset import SENTENCE_END, Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut
+from .jobs import Job, Jobs
 from .engine import BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
 
 log = logging.getLogger("voice_studio")
 WEB_DIR = Path(__file__).parent / "web"
-MAX_TEXT = 3000
+SHORT_TEXT = 3000  # one request, /api/tts
+MAX_TEXT = 30000  # a background job, /api/jobs
 MIN_REF_SEC, MAX_REF_SEC = 2.0, 15.0
 ID_RE = re.compile(r"^[a-z]_[0-9a-f]{12}$")
 
@@ -107,10 +109,14 @@ class Store:
 
 
 class TTSRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=MAX_TEXT)
+    text: str = Field(min_length=1, max_length=SHORT_TEXT)
     voice_id: str
     engine: str = Field(default="vieneu", pattern="^[a-z0-9]{1,20}$")
     temperature: float = Field(default=0.8, ge=0.3, le=1.2)
+
+
+class JobRequest(TTSRequest):
+    text: str = Field(min_length=1, max_length=MAX_TEXT)
 
 
 class LoginRequest(BaseModel):
@@ -171,27 +177,53 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
     def activate(e: BaseEngine) -> None:
         """Start loading `e`. On a small GPU, first unload the other models living there."""
         if not fake and cuda_available() and cuda_vram_gb() < 10:
+            busy = {j.req.engine for j in jobs.list() if j.state == "running"}
+            if busy and e.key not in busy:
+                return  # a job is reading with the other model: do not pull it from under the job
             for other in engines.values():
                 if other is not e and other.on_gpu():
                     other.unload()
         e.start()
 
-    def add_ref_text(vid: str, d: Path) -> Optional[str]:
-        """The words said in a voice's reference clip (for Qwen3); transcribed once, then kept."""
+    qwen_ref_lock = threading.Lock()
+
+    def qwen_ref(vid: str, d: Path) -> tuple[Path, Optional[str]]:
+        """Reference clip and transcript for Qwen3, worked out once per voice and kept in meta.json.
+
+        Transcribes the clip when no text was typed. A clip that stops mid-sentence is cut after its
+        last full sentence into ref_qwen.wav (see sentence_cut); with no full sentence in it, Qwen3
+        clones from the voice alone, without a transcript.
+        """
         meta_f = d / "meta.json"
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
-        if meta.get("ref_text") or not ref_asr.available():
-            return meta.get("ref_text") or None
-        try:
-            text = ref_asr.transcribe_clip(d / "ref.wav")
-        except Exception as e:
-            log.warning("Could not transcribe the reference of %s: %s", vid, e)
-            return None
-        meta = json.loads(meta_f.read_text(encoding="utf-8"))
-        if text and not meta.get("ref_text"):
-            meta["ref_text"] = text[:500]
-            meta_f.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
-        return meta.get("ref_text") or None
+        if "qwen_ref" not in meta and ref_asr.available():
+            with qwen_ref_lock:
+                meta = json.loads(meta_f.read_text(encoding="utf-8"))
+                if "qwen_ref" not in meta:
+                    try:
+                        words = ref_asr.clip_words(d / "ref.wav")
+                    except Exception as e:
+                        log.warning("Could not transcribe the reference of %s: %s", vid, e)
+                        words = None
+                    if words is not None:
+                        typed = (meta.get("ref_text") or "").strip()
+                        heard = re.sub(r"\s+", " ", "".join(w.text for w in words)).strip()
+                        cut = None if typed and SENTENCE_END.search(typed) else sentence_cut(words)
+                        if cut is None:
+                            meta["qwen_ref"], meta["qwen_ref_text"] = "ref.wav", typed or heard
+                        elif cut[0] > 0:
+                            wav, sr = sf.read(str(d / "ref.wav"), dtype="float32")
+                            sf.write(d / "ref_qwen.wav", wav[: int(cut[0] * sr)], sr, subtype="PCM_16")
+                            meta["qwen_ref"], meta["qwen_ref_text"] = "ref_qwen.wav", cut[1]
+                            log.info("Reference of %s cut to its last full sentence (%.1fs)", vid, cut[0])
+                        else:
+                            meta["qwen_ref"], meta["qwen_ref_text"] = "ref.wav", ""
+                        if heard and not typed:
+                            meta["ref_text"] = heard[:500]
+                        meta_f.write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
+        if "qwen_ref" in meta:
+            return d / meta["qwen_ref"], meta.get("qwen_ref_text") or None
+        return d / "ref.wav", meta.get("ref_text") or None
     token = token_for(password) if password else None
 
     @asynccontextmanager
@@ -262,7 +294,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             meta["ref_text"] = ref_text.strip()
         (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False), encoding="utf-8")
         if not meta.get("ref_text") and not target.supports_presets:  # Qwen3: in the background
-            threading.Thread(target=add_ref_text, args=(vid, d), daemon=True).start()
+            threading.Thread(target=qwen_ref, args=(vid, d), daemon=True).start()
         return meta
 
     @app.delete("/api/voices/{vid}", dependencies=[Depends(auth)])
@@ -309,43 +341,111 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         (d / "meta.json").write_text(json.dumps(clean, ensure_ascii=False), encoding="utf-8")
         return {**clean, "imported": True}
 
+    def resolve_voice(body: TTSRequest | JobRequest, e: BaseEngine) -> dict:
+        """The engine arguments for a voice id: preset, cloned reference (+ transcript), or trained voice."""
+        v = {"preset": None, "ref_audio": None, "ref_text": None, "trained": None, "name": body.voice_id}
+        if body.voice_id.startswith("trained:"):
+            v["trained"] = next((t for t in eng.trained() if t["id"] == body.voice_id), None)
+            if v["trained"] is None:
+                raise HTTPException(404, "Không tìm thấy giọng đã train")
+            v["name"] = v["trained"]["name"]
+        elif body.voice_id.startswith("preset:"):
+            v["preset"] = v["name"] = body.voice_id.split(":", 1)[1]
+        else:
+            d = store.voice_dir(body.voice_id)
+            v["ref_audio"] = d / "ref.wav"
+            v["name"] = json.loads((d / "meta.json").read_text(encoding="utf-8")).get("name", body.voice_id)
+            if not e.supports_presets:  # Qwen3 clones closer with the reference transcript
+                v["ref_audio"], v["ref_text"] = qwen_ref(body.voice_id, d)
+        return v
+
+    def save_take(text: str, voice_id: str, voice_name: str, e: BaseEngine, audio: np.ndarray, sr: int,
+                  took: float) -> dict:
+        hid = new_id("h")
+        sf.write(store.hist_dir / f"{hid}.wav", audio, sr, subtype="PCM_16")
+        entry = {"id": hid, "text": text, "voice_id": voice_id, "voice": voice_name,
+                 "lang": lang_of(text), "duration": round(len(audio) / sr, 2),
+                 "took": round(took, 2), "engine": e.name, "engine_id": e.key, "device": e.device, "created": time.time()}
+        store.add_history(entry)
+        return entry
+
     @app.post("/api/tts", dependencies=[Depends(auth)])
     def tts(body: TTSRequest) -> dict:
         text = body.text.strip()
         if not text:
             raise HTTPException(400, "Văn bản trống")
         e = get_engine(body.engine)
-        preset, ref, ref_text, trained, voice_name = None, None, None, None, body.voice_id
-        if body.voice_id.startswith("trained:"):
-            trained = next((t for t in eng.trained() if t["id"] == body.voice_id), None)
-            if trained is None:
-                raise HTTPException(404, "Không tìm thấy giọng đã train")
-            voice_name = trained["name"]
-        elif body.voice_id.startswith("preset:"):
-            preset = voice_name = body.voice_id.split(":", 1)[1]
-        else:
-            d = store.voice_dir(body.voice_id)
-            ref = d / "ref.wav"
-            voice_name = json.loads((d / "meta.json").read_text(encoding="utf-8")).get("name", body.voice_id)
-            if not e.supports_presets:  # Qwen3 clones closer with the reference transcript
-                ref_text = add_ref_text(body.voice_id, d)
+        v = resolve_voice(body, e)
         activate(e)  # loads it if needed; on a 6 GB GPU also frees the other model
         t = time.time()
         try:
-            audio = e.synthesize(text, preset=preset, ref_audio=ref, ref_text=ref_text, trained=trained,
-                                 temperature=body.temperature)
+            audio = e.synthesize(text, preset=v["preset"], ref_audio=v["ref_audio"], ref_text=v["ref_text"],
+                                 trained=v["trained"], temperature=body.temperature)
         except RuntimeError as e:
             raise HTTPException(503, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        took = time.time() - t
-        hid = new_id("h")
-        sf.write(store.hist_dir / f"{hid}.wav", audio, e.sample_rate, subtype="PCM_16")
-        entry = {"id": hid, "text": text, "voice_id": body.voice_id, "voice": voice_name,
-                 "lang": lang_of(text), "duration": round(len(audio) / e.sample_rate, 2),
-                 "took": round(took, 2), "engine": e.name, "engine_id": e.key, "device": e.device, "created": time.time()}
-        store.add_history(entry)
-        return entry
+        return save_take(text, body.voice_id, v["name"], e, audio, e.sample_rate, time.time() - t)
+
+    # ---------- long texts: background jobs, chunk by chunk, with progress ----------
+    jobs = Jobs(store.root / "jobs")
+
+    def run_job(job: Job) -> None:
+        e = get_engine(job.req.engine)
+        try:
+            v = resolve_voice(job.req, e)
+        except HTTPException as err:
+            raise ValueError(err.detail)
+        activate(e)
+        for i in range(job.done, job.total):
+            for attempt in (1, 2):  # one retry: a model hiccup on one chunk should not cost the whole job
+                if job.cancelled:
+                    return
+                try:
+                    audio = e.synthesize(job.chunks[i], preset=v["preset"], ref_audio=v["ref_audio"],
+                                         ref_text=v["ref_text"], trained=v["trained"], temperature=job.req.temperature)
+                    break
+                except ValueError:
+                    raise
+                except Exception as err:
+                    if attempt == 2:
+                        raise RuntimeError(f"Đoạn {i + 1}/{job.total} lỗi: {err}") from err
+                    log.warning("Job %s chunk %d failed (%s), retrying", job.id, i + 1, err)
+            job.save_chunk(i, audio, e.sample_rate)
+        audio, sr = job.joined()
+        job.entry = save_take(job.text, job.req.voice_id, v["name"], e, audio, sr, job.elapsed())
+
+    jobs.start(run_job)
+
+    @app.post("/api/jobs", dependencies=[Depends(auth)])
+    def create_job(body: JobRequest) -> dict:
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(400, "Văn bản trống")
+        e = get_engine(body.engine)
+        if body.voice_id.startswith("preset:") and not e.supports_presets:
+            raise HTTPException(400, f"{e.name} không có giọng có sẵn: hãy chọn một giọng trong “Giọng của tôi”.")
+        if body.voice_id.startswith("trained:") and not e.supports_trained:
+            raise HTTPException(400, f"Giọng đã train chỉ dùng được với VieNeu, không dùng với {e.name}.")
+        if not body.voice_id.startswith(("preset:", "trained:")):
+            store.voice_dir(body.voice_id)  # 404 now rather than when the job starts
+        return jobs.add(body, text).info()
+
+    @app.get("/api/jobs", dependencies=[Depends(auth)])
+    def list_jobs() -> list[dict]:
+        return [j.info() for j in jobs.list()]
+
+    @app.get("/api/jobs/{jid}", dependencies=[Depends(auth)])
+    def get_job(jid: str) -> dict:
+        return jobs.get(jid).info()
+
+    @app.post("/api/jobs/{jid}/cancel", dependencies=[Depends(auth)])
+    def cancel_job(jid: str) -> dict:
+        return jobs.cancel(jid).info()
+
+    @app.post("/api/jobs/{jid}/retry", dependencies=[Depends(auth)])
+    def retry_job(jid: str) -> dict:
+        return jobs.retry(jid).info()
 
     @app.get("/api/history", dependencies=[Depends(auth)])
     def history(limit: int = 200) -> list[dict]:

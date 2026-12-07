@@ -36,8 +36,8 @@
           </div>
           <span class="meta" id="engState"></span>
         </div>
-        <p class="lab"><label for="txt">Văn bản cần đọc</label><span id="count">0 / 3000</span></p>
-        <textarea id="txt" maxlength="3000" placeholder="Nhập văn bản cần đọc…"></textarea>
+        <p class="lab"><label for="txt">Văn bản cần đọc</label><span id="count">0 / 30000</span></p>
+        <textarea id="txt" maxlength="30000" placeholder="Nhập văn bản cần đọc…"></textarea>
         <div class="presets">Thử nhanh:
           <button type="button" data-p="0">Lời chào tiếng Việt</button>
           <button type="button" data-p="1">English intro</button>
@@ -62,7 +62,16 @@
         <div class="fig" id="fig">
           <canvas id="wave" aria-hidden="true"></canvas>
           <div class="empty" id="empty">Bấm “Tạo giọng” để tạo bản thu đầu tiên</div>
-          <div class="busy" id="busy" hidden><span class="spin"></span><span id="busyText">Đang tạo giọng…</span></div>
+          <div class="busy" id="busy" hidden>
+            <div class="jobbox">
+              <div class="jobline"><span class="spin" id="jobSpin"></span><span id="busyText">Đang tạo giọng…</span></div>
+              <div class="jobbar" aria-hidden="true"><i id="jobBar"></i></div>
+              <div class="jobbtns">
+                <button class="ghost" id="jobRetry" type="button" hidden>Thử lại từ đoạn lỗi</button>
+                <button class="ghost" id="jobCancel" type="button" hidden>Huỷ</button>
+              </div>
+            </div>
+          </div>
         </div>
         <div class="player">
           <button class="play" id="play" type="button" aria-label="Phát" disabled></button>
