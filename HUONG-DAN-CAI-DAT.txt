@@ -1,0 +1,110 @@
+﻿VOICE STUDIO - HƯỚNG DẪN CÀI TRÊN MÁY KHÁC
+==========================================
+
+Phần A dành cho Windows, phần B dành cho Mac. Mang giọng sang máy mới và các lưu ý ở cuối dùng chung.
+
+
+##########################################################################
+A. WINDOWS
+##########################################################################
+
+Máy cần có
+----------
+- Windows 10 hoặc 11, 64-bit.
+- Card NVIDIA (ví dụ RTX 3050 6 GB trở lên) và driver NVIDIA mới.
+  Không có card NVIDIA thì vẫn chạy được, nhưng bằng CPU nên rất chậm.
+- Ổ đĩa còn trống khoảng 15 GB.
+- Có Internet trong lúc cài (tải khoảng 10 GB). Cài xong thì dùng được khi không có mạng.
+
+Cài đặt (chỉ làm một lần)
+-------------------------
+1. Giải nén file zip vào một thư mục cố định, ví dụ  D:\VoiceStudio
+   (không để trong thư mục Downloads tạm hay Desktop đồng bộ OneDrive).
+2. Nhấp đúp  1-CAI-DAT.bat
+   - Nếu Windows hiện "Windows protected your PC": bấm "More info" rồi "Run anyway".
+   - Cửa sổ đen sẽ tải và cài: Python, thư viện, model VieNeu, Qwen3, Whisper.
+     Mất khoảng 15-60 phút tuỳ tốc độ mạng.
+3. Khi thấy dòng màu xanh "Xong!" là cài xong. Bấm phím bất kỳ để đóng.
+   Nếu thấy dòng màu đỏ "LOI", kiểm tra mạng rồi nhấp đúp lại 1-CAI-DAT.bat:
+   phần đã tải sẽ không tải lại.
+
+Mở phần mềm (mỗi lần dùng)
+--------------------------
+Nhấp đúp  2-CHAY.bat
+- Trình duyệt tự mở trang  http://127.0.0.1:7861
+- Lần đầu nạp model mất 1-2 phút.
+- Giữ cửa sổ đen mở trong lúc dùng. Đóng cửa sổ đen là tắt phần mềm.
+
+Model được lưu ở  C:\Users\<tên bạn>\.cache\huggingface  (khoảng 7 GB).
+
+
+##########################################################################
+B. MAC
+##########################################################################
+
+Máy cần có
+----------
+- Mac chip Apple: M1, M2, M3 hoặc M4. Mac chip Intel KHÔNG cài được.
+  (Xem chip: menu Apple > About This Mac > dòng "Chip".)
+- macOS 13 trở lên.
+- RAM 16 GB trở lên là tốt nhất. Dưới 16 GB, app tự dùng Qwen3 bản nhỏ (0.6B):
+  nhẹ hơn nhưng giọng tiếng Anh clone có thể kém giống hơn.
+- Ổ đĩa còn trống khoảng 15 GB, có Internet trong lúc cài (tải khoảng 9 GB).
+
+Cài đặt (chỉ làm một lần)
+-------------------------
+1. Nhấp đúp file zip để giải nén, rồi kéo thư mục VoiceStudio vào một chỗ cố định,
+   ví dụ thư mục Documents (không để trong Downloads hay thư mục đồng bộ iCloud).
+2. Nhấp đúp  1-CAI-DAT.command
+   - Lần đầu, macOS sẽ chặn vì file tải từ Internet ("cannot be opened" / "Apple could not verify").
+     Cách mở: bấm Done/OK, vào System Settings > Privacy & Security, kéo xuống,
+     bấm "Open Anyway" cạnh tên file, rồi bấm "Open". Chỉ phải làm một lần cho mỗi file.
+     (macOS cũ hơn: chuột phải vào file > Open > Open.)
+   - Cửa sổ Terminal sẽ tải và cài: Python, thư viện, model VieNeu, Qwen3, Whisper.
+     Mất khoảng 15-60 phút tuỳ tốc độ mạng.
+3. Khi thấy "Xong!" là cài xong. Bấm phím bất kỳ để đóng cửa sổ.
+   Nếu thấy "LỖI", sửa theo lời nhắn rồi nhấp đúp lại 1-CAI-DAT.command:
+   phần đã tải sẽ không tải lại.
+
+Nếu nhấp đúp vẫn không chạy được (báo thiếu quyền), mở Terminal và gõ (thay đường dẫn cho đúng):
+    cd ~/Documents/VoiceStudio
+    xattr -dr com.apple.quarantine .
+    bash scripts/install.sh
+Mỗi lần dùng thì gõ:
+    cd ~/Documents/VoiceStudio
+    bash scripts/run.sh
+
+Mở phần mềm (mỗi lần dùng)
+--------------------------
+Nhấp đúp  2-CHAY.command  (lần đầu có thể phải "Open Anyway" như trên)
+- Trình duyệt tự mở trang  http://127.0.0.1:7861
+- Giữ cửa sổ Terminal mở trong lúc dùng. Đóng cửa sổ là tắt phần mềm.
+
+Khác biệt trên Mac
+------------------
+- Qwen3 (tiếng Anh) chạy bằng CPU nên chậm hơn nhiều so với máy Windows có card NVIDIA.
+  Văn bản tiếng Anh dài sẽ mất lâu. VieNeu (tiếng Việt) chạy nhanh hơn.
+  Có thể thử Apple GPU (thử nghiệm): mở Terminal trong thư mục cài và gõ
+      VS_QWEN_DEVICE=mps bash scripts/run.sh
+- Thanh "Số câu mỗi lượt" không có dấu ★ khuyên dùng (chỉ tính cho card NVIDIA).
+- Bảng "Máy" hiện CPU và RAM; ô GPU hiện "Không thấy GPU NVIDIA".
+- Phần train giọng riêng (Phòng thu giọng > Train) chỉ chạy trên Windows có card NVIDIA.
+
+Model được lưu ở  ~/.cache/huggingface  (khoảng 7 GB).
+
+
+##########################################################################
+DÙNG CHUNG
+##########################################################################
+
+Mang giọng đã clone từ máy cũ sang
+----------------------------------
+- Máy cũ: ở mỗi giọng trong "Giọng của tôi", bấm nút Xuất để lưu file .zip.
+- Máy mới: mở "Nhập giọng từ máy khác", chọn file .zip đó.
+
+Lưu ý
+-----
+- Không xoá thư mục .venv (thư viện) trong thư mục cài, và không xoá thư mục model ở trên.
+- Giọng, lịch sử và cài đặt nằm trong thư mục  data  trong thư mục cài.
+- Bấm chip "Máy" ở đầu trang để xem CPU, RAM, GPU đang dùng bao nhiêu.
+- Gỡ cài đặt: xoá thư mục cài và thư mục model.
