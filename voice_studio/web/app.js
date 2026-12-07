@@ -105,7 +105,41 @@ function renderEngState() {
     : e.state === 'loading' ? `Đang nạp ${e.name}… (lần đầu có thể mất 1–2 phút)` : e.state === 'error' ? 'Lỗi: ' + e.error : '';
   $('engState').className = 'meta' + (e?.state === 'error' ? ' warn' : '');
   for (const b of $('tabs').children) b.hidden = !engSupportsPresets() && b.dataset.t !== 'custom';
+  renderBatch();
 }
+
+// ---------- sentences per batch (Qwen3): a machine setting kept on the server ----------
+function renderBatch() {
+  const b = engInfo()?.batch, knob = $('batchKnob');
+  knob.hidden = !b;
+  if (!b) return;
+  const slider = $('batch');
+  slider.max = b.max;
+  if (document.activeElement !== slider && !st.batchSaving) slider.value = b.value;
+  const v = +slider.value, rec = b.recommended;
+  $('batchTicks').innerHTML = Array.from({ length: b.max }, (_, i) => i + 1)
+    .map(n => `<span class="${n === rec ? 'rec' : ''}${n === v ? ' on' : ''}" title="${n === rec ? 'Khuyên dùng cho máy này' : ''}">${n}</span>`).join('');
+  $('batchv').innerHTML = `${v} câu` + (v === rec ? '<span class="recbadge">★ Khuyên dùng</span>' : '');
+  const hint = $('batchHint');
+  hint.className = 'hint' + (rec && v > rec ? ' warn' : '');
+  hint.textContent = !rec ? 'Nhiều câu một lượt chỉ nhanh hơn khi chạy trên GPU NVIDIA.'
+    : v > rec ? 'Nhiều hơn mức máy này chịu được: bộ nhớ GPU có thể bị tràn, chạy chậm hơn hẳn.'
+    : v < rec ? 'Ít hơn mức khuyên dùng: vẫn chạy tốt nhưng chậm hơn.'
+    : 'Vừa với bộ nhớ GPU của máy này: nhanh nhất mà không tràn bộ nhớ (ước tính).';
+  $('batchReset').hidden = !rec || !b.custom;
+}
+async function saveBatch(value) {
+  st.batchSaving = true;
+  try {
+    const info = await getJSON(`/api/engines/${st.engine}/batch`, { method: 'POST', json: { value } });
+    const e = engInfo(); if (e) e.batch = info.batch;
+    if (st.busy) toast('Đã lưu. Áp dụng từ lần tạo tiếp theo.', true);
+  } catch (err) { toast(err.message); }
+  finally { st.batchSaving = false; renderBatch(); }
+}
+$('batch').addEventListener('input', renderBatch);
+$('batch').addEventListener('change', () => saveBatch(+$('batch').value));
+$('batchReset').addEventListener('click', () => saveBatch(null));
 function setCloneEngine(id) {
   st.cloneEngine = id;
   for (const b of $('cengSeg').children) b.setAttribute('aria-checked', b.dataset.ce === id);

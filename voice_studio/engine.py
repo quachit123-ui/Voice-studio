@@ -14,6 +14,7 @@ import platform
 import re
 import threading
 import time
+from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Optional
@@ -349,6 +350,24 @@ def qwen_choice() -> tuple[str, str, str]:
     return model, device, dtype
 
 
+QWEN_MAX_BATCH = 8
+
+
+@lru_cache(maxsize=4)  # asked on every status poll; the GPU does not change while the app runs
+def qwen_batch_recommended(repo: str, device: str) -> Optional[int]:
+    """Sentences per batch that fit in GPU memory, or None off a CUDA GPU (nothing measured there).
+
+    Past the card's memory, Windows pages to system RAM and every batch slows down. Measured on an
+    RTX 3050 6 GB with Qwen3 1.7B: peak ≈ 3.95 GB + 0.53 GB per sentence, and speed stops improving
+    at 3 per batch. The 0.6B figures are a rough estimate, not measured.
+    """
+    if not device.startswith("cuda"):
+        return None
+    base, per = (3.95, 0.53) if "1.7B" in repo else (1.9, 0.3)
+    n = int((cuda_vram_gb() * 0.93 - base) // per)
+    return max(1, min(QWEN_MAX_BATCH, n))
+
+
 def qwen_sampling(slider: float) -> dict:
     """Map the UI "variation" slider (0.5-1.1, tuned for VieNeu) to Qwen3 sampling settings.
 
@@ -373,6 +392,18 @@ class QwenEngine(BaseEngine):
         self.name = "Qwen3-TTS " + ("1.7B" if "1.7B" in self.repo else "0.6B")
         self.model = None
         self._prompts: dict = {}
+        self.batch: Optional[int] = None  # sentences read together; None = the recommended number
+
+    def batch_recommended(self) -> Optional[int]:
+        repo, device, _dt = qwen_choice()
+        return qwen_batch_recommended(repo, device)
+
+    def batch_size(self) -> int:
+        return self.batch or self.batch_recommended() or 4
+
+    def info(self) -> dict:
+        return {**super().info(), "batch": {"value": self.batch_size(), "recommended": self.batch_recommended(),
+                                            "max": QWEN_MAX_BATCH, "custom": self.batch is not None}}
 
     def available(self) -> bool:
         return find_spec("qwen_tts") is not None
@@ -414,8 +445,9 @@ class QwenEngine(BaseEngine):
         prompt = self._prompt(Path(ref_audio), ref_text)
         pieces = split_text(text)
         out, sr = [], 24_000
-        for i in range(0, len(pieces), 4):  # small batches: faster on a GPU, bounded memory
-            batch = pieces[i:i + 4]
+        n = self.batch_size()
+        for i in range(0, len(pieces), n):  # small batches: faster on a GPU, bounded memory
+            batch = pieces[i:i + n]
             wavs, sr = self.model.generate_voice_clone(text=batch, language=[self.language] * len(batch),
                                                        voice_clone_prompt=prompt * len(batch),
                                                        **qwen_sampling(temperature))
@@ -438,6 +470,17 @@ class FakeEngine(BaseEngine):
         self.name = f"Fake {key} (test)"
         self.supports_presets = self.supports_trained = presets
         self.seen: list[dict] = []
+        if not presets:  # stands in for Qwen3: sentences per batch, with 3 as this "machine's" recommendation
+            self.batch: Optional[int] = None
+            self.batch_recommended = lambda: 3
+            self.batch_size = lambda: self.batch or 3
+
+    def info(self) -> dict:
+        out = super().info()
+        if hasattr(self, "batch"):
+            out["batch"] = {"value": self.batch_size(), "recommended": self.batch_recommended(),
+                            "max": QWEN_MAX_BATCH, "custom": self.batch is not None}
+        return out
 
     def _load(self) -> None:
         self.device = "CPU · test"

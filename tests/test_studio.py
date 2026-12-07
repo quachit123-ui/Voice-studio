@@ -100,6 +100,25 @@ def test_long_text_runs_as_a_background_job(tmp_path):
     assert c.post("/api/jobs", json={"text": "Hi.", "voice_id": "preset:Hải Đăng", "engine": "qwen"}).status_code == 400
 
 
+def test_sentences_per_batch_setting(tmp_path):
+    c, engines = client(tmp_path)
+    q = lambda: next(e for e in c.get("/api/status").json()["engines"] if e["id"] == "qwen")["batch"]
+    assert q() == {"value": 3, "recommended": 3, "max": 8, "custom": False}
+    assert c.post("/api/engines/qwen/batch", json={"value": 6}).json()["batch"]["value"] == 6
+    assert c.post("/api/engines/qwen/batch", json={"value": 9}).status_code == 422
+    assert c.post("/api/engines/vieneu/batch", json={"value": 2}).status_code == 400  # VieNeu chunks itself
+    # Jobs cut the text into chunks of exactly one batch.
+    v = c.post("/api/voices", data={"name": "Eng", "engine": "qwen", "ref_text": "Hello there, this is me."},
+               files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
+    text = "This is one sentence that is long enough to stand on its own here. " * 24
+    j = c.post("/api/jobs", json={"text": text, "voice_id": v["id"], "engine": "qwen"}).json()
+    assert j["total"] == -(-len(split_text(text)) // 6)
+    # Kept across restarts; null goes back to the recommended number.
+    c2, _ = client(tmp_path)
+    assert c2.get("/api/status").json()["engines"][1]["batch"]["value"] == 6
+    assert c2.post("/api/engines/qwen/batch", json={"value": None}).json()["batch"] == q() | {"value": 3, "custom": False}
+
+
 def test_failed_job_retries_from_the_failed_chunk(tmp_path):
     c, engines = client(tmp_path)
     fake = engines["vieneu"]

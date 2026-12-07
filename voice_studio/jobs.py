@@ -21,21 +21,22 @@ from .engine import split_text
 
 log = logging.getLogger("voice_studio.jobs")
 
-CHUNK_PIECES = 4      # sentence-sized pieces per chunk (Qwen3 reads 4 at a time on the GPU)
+CHUNK_PIECES = 4      # sentence-sized pieces per chunk, unless the engine reads a set number together
 GAP_SEC = 0.25        # silence between chunks, the same as between sentences inside a chunk
 KEEP_FINISHED = 20    # finished jobs still listed, so a page opened later can see how they ended
 
 
-def make_chunks(text: str) -> list[str]:
+def make_chunks(text: str, per: int = CHUNK_PIECES) -> list[str]:
     pieces = split_text(text)
-    return [" ".join(pieces[i:i + CHUNK_PIECES]) for i in range(0, len(pieces), CHUNK_PIECES)]
+    return [" ".join(pieces[i:i + per]) for i in range(0, len(pieces), per)]
 
 
 class Job:
-    def __init__(self, req: Any, text: str, folder: Path) -> None:
+    def __init__(self, req: Any, text: str, folder: Path, per: int = CHUNK_PIECES) -> None:
         self.id = f"j_{secrets.token_hex(6)}"
         self.req, self.text = req, text
-        self.chunks = make_chunks(text)
+        # A chunk is one batch for the engine: a partial last batch would run at a fraction of the speed.
+        self.chunks = make_chunks(text, per)
         self.total = len(self.chunks)
         self.done = 0
         self.state = "queued"  # queued | running | done | error | cancelled
@@ -92,8 +93,8 @@ class Jobs:
     def start(self, run: Callable[[Job], None]) -> None:
         threading.Thread(target=self._worker, args=(run,), daemon=True, name="jobs").start()
 
-    def add(self, req: Any, text: str) -> Job:
-        job = Job(req, text, self.folder)
+    def add(self, req: Any, text: str, per: int = CHUNK_PIECES) -> Job:
+        job = Job(req, text, self.folder, per)
         with self._lock:
             self._jobs[job.id] = job
             self._trim()

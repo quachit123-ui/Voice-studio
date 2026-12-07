@@ -29,8 +29,8 @@ from pydantic import BaseModel, Field
 
 from . import __version__
 from .dataset import SENTENCE_END, Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut
-from .jobs import Job, Jobs
-from .engine import BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
+from .jobs import CHUNK_PIECES, Job, Jobs
+from .engine import QWEN_MAX_BATCH, BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
 
 log = logging.getLogger("voice_studio")
 WEB_DIR = Path(__file__).parent / "web"
@@ -115,6 +115,10 @@ class TTSRequest(BaseModel):
     temperature: float = Field(default=0.8, ge=0.3, le=1.2)
 
 
+class BatchRequest(BaseModel):
+    value: Optional[int] = Field(default=None, ge=1, le=QWEN_MAX_BATCH)
+
+
 class JobRequest(TTSRequest):
     text: str = Field(min_length=1, max_length=MAX_TEXT)
 
@@ -164,6 +168,16 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
     for e in engines.values():
         e.data_dir = data_dir
     fake = isinstance(eng, FakeEngine)
+
+    # Machine settings picked in the page (sentences per batch per engine), kept across restarts.
+    settings_f = data_dir / "settings.json"
+    try:
+        settings = json.loads(settings_f.read_text(encoding="utf-8")) if settings_f.exists() else {}
+    except json.JSONDecodeError:
+        settings = {}
+    for key, n in (settings.get("batch") or {}).items():
+        if key in engines and hasattr(engines[key], "batch") and isinstance(n, int):
+            engines[key].batch = max(1, min(n, QWEN_MAX_BATCH))
     ds = Dataset(data_dir / "dataset")
     asr = transcriber or (FakeTranscriber() if fake else Transcriber())
     ref_asr = asr if fake or transcriber else Transcriber(cpu_only=True)  # short clips: CPU, leaves the GPU to TTS
@@ -264,6 +278,21 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
     def engine_activate(key: str) -> dict:
         e = get_engine(key)
         activate(e)
+        return e.info()
+
+    @app.post("/api/engines/{key}/batch", dependencies=[Depends(auth)])
+    def engine_batch(key: str, body: BatchRequest) -> dict:
+        """Sentences read together. null = back to the number recommended for this machine."""
+        e = get_engine(key)
+        if not hasattr(e, "batch"):
+            raise HTTPException(400, f"{e.name} không có tuỳ chọn này")
+        e.batch = body.value
+        settings.setdefault("batch", {})
+        if body.value is None:
+            settings["batch"].pop(key, None)
+        else:
+            settings["batch"][key] = body.value
+        settings_f.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
         return e.info()
 
     @app.get("/api/voices", dependencies=[Depends(auth)])
@@ -429,7 +458,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(400, f"Giọng đã train chỉ dùng được với VieNeu, không dùng với {e.name}.")
         if not body.voice_id.startswith(("preset:", "trained:")):
             store.voice_dir(body.voice_id)  # 404 now rather than when the job starts
-        return jobs.add(body, text).info()
+        per = e.batch_size() if hasattr(e, "batch_size") else CHUNK_PIECES
+        return jobs.add(body, text, per).info()
 
     @app.get("/api/jobs", dependencies=[Depends(auth)])
     def list_jobs() -> list[dict]:
