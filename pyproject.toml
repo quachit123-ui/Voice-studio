@@ -25,7 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # NVIDIA GPU (Windows / Linux): uv sync --extra cuda
-cuda = ["vieneu[cuda]>=3.8.6"]
+cuda = ["vieneu[cuda]>=3.8.6", "torch", "torchaudio"]  # listed directly so [tool.uv.sources] (cu128 index) applies
 # Train your own voice (LoRA). NVIDIA GPU only: uv sync --extra cuda --extra finetune
 finetune = ["vieneu[cuda]>=3.8.6", "transformers", "peft>=0.13", "accelerate", "safetensors", "pyarrow"]
 dev = ["pytest", "httpx"]
