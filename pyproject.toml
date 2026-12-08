@@ -22,6 +22,7 @@ dependencies = [
     # Speech-to-text for the voice studio page and Qwen3 reference clips
     "faster-whisper>=1.1",
     "av<19",  # faster-whisper 1.2 passes an argument PyAV 19 removed
+    "pywebview>=5.3 ; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
@@ -34,6 +35,7 @@ dev = ["pytest", "httpx"]
 [project.scripts]
 voice-studio = "voice_studio.server:main"
 voice-studio-train = "voice_studio.train:main"
+voice-studio-app = "voice_studio.desktop:main"
 
 [tool.setuptools]
 packages = ["voice_studio"]

@@ -32,9 +32,18 @@ Cài đặt (chỉ làm một lần)
 Mở phần mềm (mỗi lần dùng)
 --------------------------
 Nhấp đúp  WINDOWS-2-CHAY.bat
-- Trình duyệt tự mở trang  http://127.0.0.1:7861
+- Voice Studio mở trong cửa sổ riêng (không cần trình duyệt). Đóng cửa sổ là tắt phần mềm.
 - Lần đầu nạp model mất 1-2 phút.
-- Giữ cửa sổ đen mở trong lúc dùng. Đóng cửa sổ đen là tắt phần mềm.
+- Lần đầu bấm thu giọng bằng micro, cửa sổ sẽ hỏi quyền dùng micro: bấm "Allow" (Cho phép).
+- Bấm "Tải WAV" sẽ hiện hộp thoại chọn chỗ lưu file.
+- Nếu có lỗi, xem file  data\app.log  trong thư mục cài.
+
+Muốn mở bằng trình duyệt như trước, hoặc cho điện thoại / máy khác cùng mạng dùng:
+- Nhấp đúp  scripts\run.bat  -> trình duyệt mở http://127.0.0.1:7861 (giữ cửa sổ đen mở trong lúc dùng).
+- Cho máy khác: mở Command Prompt trong thư mục cài, gõ
+      scripts\run.bat --lan --password matkhau
+  rồi trên máy kia mở địa chỉ hiện trong cửa sổ đen.
+- Không mở cửa sổ app và scripts\run.bat cùng lúc: tắt cái này rồi mới mở cái kia.
 
 Model được lưu ở  C:\Users\<tên bạn>\.cache\huggingface  (khoảng 7 GB).
 
