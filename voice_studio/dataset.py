@@ -10,6 +10,7 @@ Layout on disk (what voice-studio-train reads):
 """
 from __future__ import annotations
 
+import difflib
 import gc
 import json
 import logging
@@ -315,13 +316,72 @@ def _add_cuda_dll_dirs() -> None:
 SENTENCE_END = re.compile(r"[.!?…][\"'”’)\]]*$")
 
 
-def sentence_cut(words: list[Word], min_len: float = 3.0) -> Optional[tuple[float, str]]:
+def _norm_word(t: str) -> str:
+    return re.sub(r"[^\w]", "", t.lower())
+
+
+def typed_words(heard: list[Word], typed: str) -> list[Word]:
+    """The typed transcript of a clip, word by word, with the timings Whisper heard.
+
+    A typed transcript has the punctuation that places the cut, but it may run past the audio: a
+    clip longer than 15 s is trimmed, while its text is the whole recording. Qwen3 then reads the
+    words it never heard first and loops on them ("...joyfully. And that's how..." at the start
+    and again at the end of every take). Typed words after the last one heard are dropped, and
+    speech heard after the typed text ends is kept as Whisper's words, so the cut lands before it.
+    """
+    toks = typed.split()
+    a, b = [_norm_word(t) for t in toks], [_norm_word(w.text) for w in heard]
+    match: dict[int, int] = {}
+    for blk in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():
+        for k in range(blk.size):
+            match[blk.a + k] = blk.b + k
+    if not heard or not match:
+        return heard
+    last_a = max(match)
+    out: list[Word] = []
+    prev_end = heard[0].start
+    for i in range(last_a + 1):
+        if i in match:
+            w = heard[match[i]]
+            out.append(Word(w.start, w.end, " " + toks[i], w.prob))
+            prev_end = w.end
+        else:  # typed differently ("13th" / "thirteenth"): somewhere between its neighbours
+            out.append(Word(prev_end, prev_end, " " + toks[i], 0.0))
+    return out + heard[match[last_a] + 1:]
+
+
+def quiet_point(wav: np.ndarray, sr: int, lo: float, hi: float, frame: float = 0.02) -> Optional[float]:
+    """Middle of the longest quiet stretch of `wav` between `lo` and `hi` seconds.
+
+    Whisper's word times are often 0.1-0.3 s early, so cutting halfway between two words can clip the
+    end of the last one; the pause itself is where a reference should end.
+    """
+    n = max(1, int(frame * sr))
+    a, b = max(0, int(lo * sr)), min(len(wav), int(hi * sr))
+    k = (b - a) // n
+    if k < 1:
+        return None
+    rms = np.sqrt(np.mean(wav[a:a + k * n].reshape(k, n) ** 2, axis=1))
+    peak = float(np.max(np.abs(wav))) or 1.0
+    best_len, best_end, run = 0, -1, 0
+    for i, q in enumerate(rms < peak * 0.01):  # 40 dB under the loudest sample
+        run = run + 1 if q else 0
+        if run > best_len:
+            best_len, best_end = run, i
+    if best_len == 0:  # noisy recording: the quietest frame
+        return a / sr + (int(np.argmin(rms)) + 0.5) * n / sr
+    return a / sr + (best_end - best_len / 2 + 1) * n / sr
+
+
+def sentence_cut(words: list[Word], min_len: float = 3.0, wav: Optional[np.ndarray] = None,
+                 sr: int = 0) -> Optional[tuple[float, str]]:
     """Where to end a voice-cloning reference so that it stops after a full sentence.
 
     Qwen3 speaks on from the end of its reference, so a clip cut mid-sentence ("...controlled by its")
     bleeds into the first word of every piece it reads ("its. At its" comes out as "sat its").
     Returns None when the clip already ends a sentence, (seconds, text) to cut it after its last full
-    sentence, or (0.0, "") when it has no full sentence of at least `min_len` seconds.
+    sentence, or (0.0, "") when it has no full sentence of at least `min_len` seconds. With the audio
+    given, the cut goes in the pause after the sentence.
     """
     if not words or SENTENCE_END.search(words[-1].text.strip()):
         return None
@@ -330,6 +390,9 @@ def sentence_cut(words: list[Word], min_len: float = 3.0) -> Optional[tuple[floa
         return 0.0, ""
     i = ends[-1]
     cut = (words[i].end + words[i + 1].start) / 2
+    if wav is not None and sr:
+        q = quiet_point(wav, sr, words[i].end - 0.1, max(words[i].end, words[i + 1].start) + 0.7)
+        cut = q if q is not None else cut
     return cut, re.sub(r"\s+", " ", "".join(w.text for w in words[: i + 1])).strip()
 
 

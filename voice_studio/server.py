@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, sysinfo
-from .dataset import SENTENCE_END, Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut
+from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut, typed_words
 from .jobs import CHUNK_PIECES, Job, Jobs
 from .engine import QWEN_MAX_BATCH, BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
 
@@ -37,6 +37,7 @@ WEB_DIR = Path(__file__).parent / "web"
 SHORT_TEXT = 3000  # one request, /api/tts
 MAX_TEXT = 30000  # a background job, /api/jobs
 MIN_REF_SEC, MAX_REF_SEC = 2.0, 15.0
+QWEN_REF_V = 2  # version of the rule that makes ref_qwen.wav; voices made by an older one are redone
 ID_RE = re.compile(r"^[a-z]_[0-9a-f]{12}$")
 
 
@@ -210,10 +211,11 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         """
         meta_f = d / "meta.json"
         meta = json.loads(meta_f.read_text(encoding="utf-8"))
-        if "qwen_ref" not in meta and ref_asr.available():
+        stale = lambda m: m.get("qwen_ref_v") != QWEN_REF_V  # worked out by an older rule: redo once
+        if stale(meta) and ref_asr.available():
             with qwen_ref_lock:
                 meta = json.loads(meta_f.read_text(encoding="utf-8"))
-                if "qwen_ref" not in meta:
+                if stale(meta):
                     try:
                         words = ref_asr.clip_words(d / "ref.wav")
                     except Exception as e:
@@ -222,11 +224,15 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                     if words is not None:
                         typed = (meta.get("ref_text") or "").strip()
                         heard = re.sub(r"\s+", " ", "".join(w.text for w in words)).strip()
-                        cut = None if typed and SENTENCE_END.search(typed) else sentence_cut(words)
+                        wav, sr = sf.read(str(d / "ref.wav"), dtype="float32")
+                        if wav.ndim > 1:
+                            wav = wav.mean(axis=1)
+                        # A typed text is checked against what is heard: it may go on past the clip.
+                        cut = sentence_cut(typed_words(words, typed) if typed else words, wav=wav, sr=sr)
+                        meta["qwen_ref_v"] = QWEN_REF_V
                         if cut is None:
                             meta["qwen_ref"], meta["qwen_ref_text"] = "ref.wav", typed or heard
                         elif cut[0] > 0:
-                            wav, sr = sf.read(str(d / "ref.wav"), dtype="float32")
                             sf.write(d / "ref_qwen.wav", wav[: int(cut[0] * sr)], sr, subtype="PCM_16")
                             meta["qwen_ref"], meta["qwen_ref_text"] = "ref_qwen.wav", cut[1]
                             log.info("Reference of %s cut to its last full sentence (%.1fs)", vid, cut[0])

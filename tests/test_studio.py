@@ -165,6 +165,22 @@ def test_sentence_cut_ends_reference_after_a_full_sentence():
     assert sentence_cut(words((0, 1, " no"), (1.2, 5, " stop"))) == (0.0, "")
 
 
+def test_typed_text_longer_than_the_clip_is_cut_where_the_audio_stops():
+    # The clip was trimmed at 15 s mid-sentence; the typed text is the whole recording.
+    heard = [Word(0, 1, " teaching"), Word(1, 2, " kids"), Word(2, 3, " is"), Word(3, 4, " fun"),
+             Word(4, 5, " every"), Word(5, 6, " child"), Word(6, 7, " finds"), Word(7, 7.5, " confidently")]
+    typed = "Teaching kids is fun. Every child finds... confidently and joyfully. That's how it begins."
+    sr = 1000
+    wav = np.full(8 * sr, 0.5, dtype="float32")
+    wav[int(7.1 * sr):int(7.4 * sr)] = 0.0  # the real pause sits later than Whisper's word times
+    from voice_studio.dataset import typed_words
+    got = sentence_cut(typed_words(heard, typed), wav=wav, sr=sr)
+    assert got[1] == "Teaching kids is fun. Every child finds..."
+    assert 7.1 <= got[0] <= 7.4
+    # Typed text that the clip covers to its end keeps the whole clip.
+    assert sentence_cut(typed_words(heard[:4], "Teaching kids is fun.")) is None
+
+
 def test_split_text_keeps_pieces_short():
     text = "First sentence. " * 30 + "A very long run on sentence " * 20
     parts = split_text(text, limit=240)
