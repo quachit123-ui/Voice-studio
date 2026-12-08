@@ -22,7 +22,7 @@ dependencies = [
     # Speech-to-text for the voice studio page and Qwen3 reference clips
     "faster-whisper>=1.1",
     "av<19",  # faster-whisper 1.2 passes an argument PyAV 19 removed
-    "pywebview>=5.3 ; sys_platform == 'win32'",
+    "pywebview>=5.3 ; sys_platform == 'win32' or sys_platform == 'darwin'",  # the app window (desktop.py)
 ]
 
 [project.optional-dependencies]
@@ -41,7 +41,7 @@ voice-studio-app = "voice_studio.desktop:main"
 packages = ["voice_studio"]
 
 [tool.setuptools.package-data]
-voice_studio = ["web/*"]
+voice_studio = ["web/*", "assets/*"]
 
 [tool.uv]
 index-strategy = "unsafe-best-match"

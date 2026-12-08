@@ -63,7 +63,7 @@ Script cài các gói (khoảng 2 GB) rồi tải các model (tổng khoảng 7 
 ## Sử dụng hằng ngày (không cần Internet)
 
 - **Windows:** nháy đúp `scripts\run.bat`
-- **macOS:** trong thư mục voice-studio, chạy `./scripts/run.sh`
+- **macOS:** nhấp đúp app **Voice Studio** (biểu tượng chấm đỏ, tạo lúc cài) trong thư mục voice-studio. App mở cửa sổ riêng, chờ phần mềm sẵn sàng rồi mới hiện trang. Thu âm bằng micro sẽ mở trang đó trong trình duyệt. Muốn dùng trình duyệt như trước: `./scripts/run.sh`
 
 Trình duyệt tự mở `http://127.0.0.1:7861`. Lần chạy đầu cần khoảng 10–30 giây để nạp model, chấm trạng thái chuyển sang xanh là dùng được.
 Muốn tắt: đóng cửa sổ terminal, hoặc bấm `Ctrl + C`.

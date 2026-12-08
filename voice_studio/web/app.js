@@ -318,7 +318,10 @@ $('rec').addEventListener('click', async () => {
       if (s >= 12) rec?.stop();
     }, 200);
     $('recInfo').textContent = 'Đang thu… đọc tự nhiên 5–8 giây rồi bấm Dừng.';
-  } catch { $('recInfo').textContent = 'Không mở được micro. Hãy cho phép trình duyệt dùng micro.'; }
+  } catch (err) {
+    $('recInfo').textContent = err?.name === 'NotAllowedError' || !err?.message
+      ? 'Không mở được micro. Hãy cho phép trình duyệt dùng micro.' : err.message;
+  }
 });
 $('vadd').addEventListener('click', async () => {
   const name = $('vname').value.trim();

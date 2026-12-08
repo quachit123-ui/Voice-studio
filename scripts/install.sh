@@ -40,11 +40,15 @@ fi
 echo "Tải model: VieNeu (tiếng Việt), Qwen3-TTS (tiếng Anh), Whisper (nhận dạng chữ)... khoảng 7 GB"
 uv run --no-sync python -m voice_studio.setup_models
 
-chmod +x scripts/run.sh 2>/dev/null || true
+chmod +x scripts/run.sh scripts/make_mac_app.sh 2>/dev/null || true
 chmod +x MAC-2-CHAY.command MAC-1-CAI-DAT.command 2>/dev/null || true
+if [[ "$(uname)" == "Darwin" ]]; then
+  bash scripts/make_mac_app.sh
+fi
 echo
 if [[ "$(uname)" == "Darwin" ]]; then
-  echo "Xong! Mở Voice Studio bằng cách nhấp đúp MAC-2-CHAY.command"
+  echo "Xong! Mở Voice Studio bằng cách nhấp đúp \"Voice Studio\" (biểu tượng chấm đỏ) trong thư mục này."
+  echo "Mẹo: kéo biểu tượng đó xuống Dock để lần sau mở cho nhanh."
 else
   echo "Xong! Chạy Voice Studio bằng:  ./scripts/run.sh"
 fi

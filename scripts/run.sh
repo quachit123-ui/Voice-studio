@@ -10,5 +10,7 @@ if [[ ! -x .venv/bin/python ]]; then
   read -n 1 -s -r -p "Bấm phím bất kỳ để đóng..." || true
   exit 1
 fi
-( sleep 5; (command -v open >/dev/null && open "http://127.0.0.1:7861") || (command -v xdg-open >/dev/null && xdg-open "http://127.0.0.1:7861") ) >/dev/null 2>&1 &
+# Open the browser only once the server answers (loading the models can take a minute on a Mac).
+( for _ in $(seq 600); do curl -fs -o /dev/null http://127.0.0.1:7861/ && break; sleep 0.5; done
+  (command -v open >/dev/null && open "http://127.0.0.1:7861") || (command -v xdg-open >/dev/null && xdg-open "http://127.0.0.1:7861") ) >/dev/null 2>&1 &
 exec uv run --no-sync voice-studio "$@"

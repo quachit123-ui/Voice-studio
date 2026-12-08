@@ -80,15 +80,32 @@ Nếu nhấp đúp vẫn không chạy được (báo thiếu quyền), mở Ter
     cd ~/Documents/VoiceStudio
     xattr -dr com.apple.quarantine .
     bash scripts/install.sh
-Mỗi lần dùng thì gõ:
-    cd ~/Documents/VoiceStudio
-    bash scripts/run.sh
+Sau đó mở bằng app "Voice Studio" như dưới đây.
 
 Mở phần mềm (mỗi lần dùng)
 --------------------------
-Nhấp đúp  MAC-2-CHAY.command  (lần đầu có thể phải "Open Anyway" như trên)
-- Trình duyệt tự mở trang  http://127.0.0.1:7861
-- Giữ cửa sổ Terminal mở trong lúc dùng. Đóng cửa sổ là tắt phần mềm.
+Nhấp đúp app  Voice Studio  (biểu tượng chấm đỏ, nằm trong thư mục cài, do bước cài tạo ra).
+- Voice Studio mở trong cửa sổ riêng, không cần trình duyệt, không có cửa sổ Terminal.
+  Cửa sổ chờ phần mềm khởi động xong rồi mới hiện trang, nên không còn báo lỗi kết nối lúc mới mở.
+- Đóng cửa sổ (hoặc Cmd+Q) là tắt hẳn phần mềm.
+- Mẹo: kéo app Voice Studio xuống Dock để lần sau mở cho nhanh. Cũng có thể kéo vào Applications;
+  app nhớ thư mục cài nên vẫn chạy. Nếu đổi chỗ hay đổi tên thư mục cài, nhấp đúp lại
+  MAC-1-CAI-DAT.command để tạo lại app.
+- Thu âm bằng micro (clone giọng, Phòng thu): cửa sổ app trên Mac chưa dùng được micro, nên khi bấm
+  thu, trang đó tự mở trong trình duyệt (Safari/Chrome) để thu ở đó. Giữ cửa sổ app mở trong lúc thu.
+  Chọn file ghi âm có sẵn thì làm ngay trong cửa sổ app được.
+- Bấm "Tải WAV" hoặc Xuất giọng: hiện hộp thoại chọn chỗ lưu (mặc định thư mục Downloads).
+- Nếu có lỗi, xem file  data/app.log  trong thư mục cài.
+
+Muốn mở bằng trình duyệt như trước, hoặc cho máy khác cùng mạng dùng: mở Terminal trong thư mục cài và gõ
+    bash scripts/run.sh
+(giữ cửa sổ Terminal mở trong lúc dùng; trình duyệt tự mở khi phần mềm đã sẵn sàng).
+Không mở app và scripts/run.sh cùng lúc: tắt cái này rồi mới mở cái kia.
+
+Đã cài bản cũ (chưa có app Voice Studio)?
+- Lấy bản mới (git pull, hoặc chép đè file từ bản zip mới, giữ nguyên thư mục data),
+  rồi nhấp đúp MAC-1-CAI-DAT.command một lần nữa: nó cài thêm phần cửa sổ và tạo app.
+  Phần đã tải sẽ không tải lại. MAC-2-CHAY.command cũng sẽ mở app nếu đã có.
 
 Khác biệt trên Mac
 ------------------
