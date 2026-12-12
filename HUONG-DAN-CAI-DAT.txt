@@ -2,7 +2,7 @@
 ==========================================
 
 Phần A dành cho Windows, phần B dành cho Mac. Mang giọng sang máy mới và các lưu ý ở cuối dùng chung.
-Máy Windows chỉ dùng 2 file bắt đầu bằng WINDOWS-, máy Mac chỉ dùng 2 file bắt đầu bằng MAC-.
+Máy Windows dùng các file bắt đầu bằng WINDOWS-, máy Mac chỉ dùng 2 file bắt đầu bằng MAC-.
 
 
 ##########################################################################
@@ -46,6 +46,33 @@ Muốn mở bằng trình duyệt như trước, hoặc cho điện thoại / m�
 - Không mở cửa sổ app và scripts\run.bat cùng lúc: tắt cái này rồi mới mở cái kia.
 
 Model được lưu ở  C:\Users\<tên bạn>\.cache\huggingface  (khoảng 7 GB).
+
+Làm bài hát (tuỳ chọn, chỉ Windows có card NVIDIA)
+-------------------------------------------------
+Trang "Làm bài hát" dùng ACE-Step 1.5: viết lời, chọn phong cách, máy tự tạo giọng hát + nhạc đệm.
+Miễn phí, chạy offline. Cần cài thêm một lần (tải khoảng 10 GB, cần ổ đĩa trống khoảng 15 GB):
+1. Cài Voice Studio xong trước (WINDOWS-1-CAI-DAT.bat).
+2. Nhấp đúp  WINDOWS-3-CAI-LAM-BAI-HAT.bat  , chờ dòng xanh "Xong!".
+   ACE-Step được cài vào thư mục "ace-step" nằm cạnh thư mục Voice Studio.
+3. Mở Voice Studio, bấm "Làm bài hát" trên thanh menu.
+- Card 6 GB không giữ cùng lúc mô hình giọng đọc và ACE-Step: app tự tắt cái này khi dùng cái kia.
+  Lần đầu tạo bài mất thêm khoảng 30 giây để nạp ACE-Step.
+- Bài dài khoảng 1-3 phút; lời dài thì để độ dài "Tự động". Bài lưu trong  data\songs  .
+- Nếu lỗi, xem file  data\music.log  .
+
+Giọng hát riêng: hát bằng giọng của bạn (tuỳ chọn, cần làm phần trên trước)
+-------------------------------------------------------------------------
+App học màu giọng của bạn từ file ghi âm giọng nói / kể chuyện (RVC), rồi đổi giọng hát AI của bài
+thành giọng bạn. Cài thêm một lần (tải khoảng 6 GB, chiếm khoảng 10 GB):
+1. Nhấp đúp  WINDOWS-4-CAI-GIONG-HAT.bat  , chờ dòng xanh "Xong!".
+   RVC được cài vào thư mục "rvc" nằm cạnh thư mục Voice Studio.
+2. Trang "Làm bài hát" > khung "Giọng hát riêng" > "+ Học giọng mới": chọn 10-30 phút ghi âm
+   (một người nói, không nhạc nền, ít tiếng ồn), bấm "Bắt đầu học giọng". Mất khoảng 45 phút (chế độ Nhanh) đến 1,5 giờ (Kỹ hơn).
+   Trong lúc học, trang Tạo giọng và việc tạo bài hát phải chờ.
+3. Học xong: chọn giọng đó ở ô "Giọng hát" khi tạo bài, hoặc bấm "Hát lại bằng giọng đang chọn" ở bài đã có.
+- Giọng hát AI là nữ mà giọng bạn là nam: chỉnh "Tông giọng của bạn" về -12 (ngược lại +12).
+- Chỉ dùng giọng của chính bạn hoặc của người đã đồng ý.
+- Nếu lỗi, xem file  data\rvc.log  .
 
 
 ##########################################################################
@@ -116,6 +143,7 @@ Khác biệt trên Mac
 - Thanh "Số câu mỗi lượt" không có dấu ★ khuyên dùng (chỉ tính cho card NVIDIA).
 - Bảng "Máy" hiện CPU và RAM; ô GPU hiện "Không thấy GPU NVIDIA".
 - Phần train giọng riêng (Phòng thu giọng > Train) chỉ chạy trên Windows có card NVIDIA.
+- Trang "Làm bài hát" chưa hỗ trợ Mac: trang sẽ báo "Chưa cài ACE-Step".
 
 Model được lưu ở  ~/.cache/huggingface  (khoảng 7 GB).
 

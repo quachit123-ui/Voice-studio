@@ -30,7 +30,9 @@ from pydantic import BaseModel, Field
 from . import __version__, sysinfo
 from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut, typed_words
 from .jobs import CHUNK_PIECES, Job, Jobs
-from .engine import QWEN_MAX_BATCH, BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
+from .music import SONG_ID, FakeWorker, Music, Song, guess_duration
+from .singers import FakeRunner, Singers
+from .engine import GEN_LOCK, QWEN_MAX_BATCH, BaseEngine, FakeEngine, cuda_available, cuda_vram_gb, make_engines
 
 log = logging.getLogger("voice_studio")
 WEB_DIR = Path(__file__).parent / "web"
@@ -124,6 +126,26 @@ class JobRequest(TTSRequest):
     text: str = Field(min_length=1, max_length=MAX_TEXT)
 
 
+class SongRequest(BaseModel):
+    title: str = Field(default="", max_length=80)
+    caption: str = Field(default="", max_length=500)
+    lyrics: str = Field(default="", max_length=4000)
+    instrumental: bool = False
+    language: str = Field(default="vi", pattern="^[a-z]{2,3}$|^unknown$")
+    duration: int = Field(default=0, ge=0, le=300)  # 0: from the lyrics
+    bpm: Optional[int] = Field(default=None, ge=40, le=220)
+    keyscale: str = Field(default="", max_length=20)
+    seed: int = Field(default=-1, ge=-1, le=2**31 - 1)
+    lm: bool = False
+    singer: str = Field(default="", pattern=r"^$|^g_[0-9a-f]{12}$")
+    pitch: int = Field(default=0, ge=-12, le=12)
+
+
+class RevoiceRequest(BaseModel):
+    singer: str = Field(pattern=r"^g_[0-9a-f]{12}$")
+    pitch: int = Field(default=0, ge=-12, le=12)
+
+
 class LoginRequest(BaseModel):
     password: str
 
@@ -191,6 +213,9 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
 
     def activate(e: BaseEngine) -> None:
         """Start loading `e`. On a small GPU, first unload the other models living there."""
+        if singers.training:
+            raise HTTPException(409, "Card đồ hoạ đang bận học giọng hát (trang Làm bài hát). "
+                                     "Tạo giọng dùng lại được khi học xong.")
         if not fake and cuda_available() and cuda_vram_gb() < 10:
             busy = {j.req.engine for j in jobs.list() if j.state == "running"}
             if busy and e.key not in busy:
@@ -198,6 +223,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             for other in engines.values():
                 if other is not e and other.on_gpu():
                     other.unload()
+            music.release()  # ACE-Step gives the GPU back (after the song it is making, if any)
         e.start()
 
     qwen_ref_lock = threading.Lock()
@@ -254,6 +280,14 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
     app = FastAPI(title="Voice Studio", version=__version__, lifespan=lifespan)
     # Another of your machines (e.g. the Mac) may call this one's API from its own page.
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+    @app.middleware("http")
+    async def revalidate_pages(request: Request, call_next):
+        """The page files change with each update: make the browser check them (ETag) instead of using an old copy."""
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/"):
+            response.headers.setdefault("Cache-Control", "no-cache")
+        return response
 
     def auth(request: Request) -> None:
         if token is None:
@@ -505,6 +539,138 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         if not ID_RE.match(hid):
             raise HTTPException(404, "Không tìm thấy bản thu")
         store.delete_history(hid)
+        return {"ok": True}
+
+    # ---------- Làm bài hát: ACE-Step 1.5 in its own process ----------
+    def free_gpu_for_music() -> None:
+        if fake or not cuda_available() or cuda_vram_gb() >= 10:
+            return
+        for e in engines.values():
+            if e.on_gpu():
+                e.unload()
+
+    tts_busy = lambda: any(j.state == "running" for j in jobs.list())  # noqa: E731
+    singers = Singers(data_dir, GEN_LOCK, free_gpu_for_music, tts_busy, runner=FakeRunner() if fake else None)
+    music = Music(data_dir, GEN_LOCK, free_gpu_for_music, tts_busy=tts_busy,
+                  worker=FakeWorker() if fake else None, singers=singers)
+
+    def singer_or_404(gid: str) -> dict:
+        try:
+            return singers.get(gid)
+        except KeyError:
+            raise HTTPException(404, "Không tìm thấy giọng hát này")
+
+    def ready_singer(gid: str) -> dict:
+        g = singer_or_404(gid)
+        if g.get("state") != "ready":
+            raise HTTPException(400, f"Giọng hát “{g['name']}” chưa học xong.")
+        return g
+
+    @app.get("/api/music/singers", dependencies=[Depends(auth)])
+    def singer_list() -> list[dict]:
+        return singers.list()
+
+    @app.post("/api/music/singers", dependencies=[Depends(auth)])
+    def singer_create(name: str = Form(..., min_length=1, max_length=40),
+                      quality: str = Form("fast", pattern="^(fast|good)$"),
+                      consent: bool = Form(False), files: list[UploadFile] = File(...)) -> dict:
+        if not singers.available():
+            raise HTTPException(400, f"Chưa cài RVC ở {singers.root}. Xem HUONG-DAN-CAI-DAT.txt, phần Giọng hát riêng.")
+        if not consent:
+            raise HTTPException(400, "Chỉ dùng giọng của chính bạn hoặc của người đã đồng ý. Hãy đánh dấu ô xác nhận.")
+        if singers.training or any(g["state"] in ("queued", "training") for g in singers.list()):
+            raise HTTPException(409, "Đang học một giọng khác. Đợi xong rồi học tiếp.")
+        try:
+            return singers.create(name.strip(), [(f.filename or "file", f.file) for f in files], quality)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.delete("/api/music/singers/{gid}", dependencies=[Depends(auth)])
+    def singer_delete(gid: str) -> dict:
+        singer_or_404(gid)
+        singers.delete(gid)
+        return {"ok": True}
+
+    def song_or_404(sid: str) -> Song:
+        try:
+            return music.get(sid)
+        except KeyError:
+            raise HTTPException(404, "Không tìm thấy bài hát này")
+
+    @app.get("/api/music/status", dependencies=[Depends(auth)])
+    def music_status() -> dict:
+        return dict(music.status(), rvc_available=singers.available(), rvc_dir=str(singers.root),
+                    training=singers.training)
+
+    @app.post("/api/music/songs", dependencies=[Depends(auth)])
+    def music_create(body: SongRequest) -> dict:
+        if not music.available():
+            raise HTTPException(400, f"Chưa cài ACE-Step ở {music.root}. Xem HUONG-DAN-CAI-DAT.txt, phần Làm bài hát.")
+        lyrics = body.lyrics.strip()
+        instrumental = body.instrumental or not lyrics
+        if not body.caption.strip() and instrumental:
+            raise HTTPException(400, "Hãy mô tả phong cách nhạc hoặc nhập lời bài hát.")
+        if body.lm and not music.lm_available():
+            raise HTTPException(400, "Chưa tải mô hình ngôn ngữ acestep-5Hz-lm-0.6B, hãy tắt tuỳ chọn “Bám lời tốt hơn”.")
+        req = body.model_dump()
+        req["lyrics"], req["instrumental"] = lyrics, instrumental
+        if body.singer:
+            if instrumental:
+                raise HTTPException(400, "Nhạc không lời thì không có giọng hát để đổi.")
+            req["singer_name"] = ready_singer(body.singer)["name"]
+        req["duration"] = body.duration or guess_duration(lyrics, instrumental)
+        return music.add(req).info()
+
+    @app.post("/api/music/songs/{sid}/revoice", dependencies=[Depends(auth)])
+    def music_revoice(sid: str, body: RevoiceRequest) -> dict:
+        base = music.store.get(sid) if SONG_ID.match(sid) else None
+        if not base:
+            raise HTTPException(404, "Không tìm thấy bài hát")
+        if base.get("instrumental"):
+            raise HTTPException(400, "Bài không lời thì không có giọng hát để đổi.")
+        g = ready_singer(body.singer)
+        title = f"{base['title'].split(' · ')[0]} · {g['name']}"
+        return music.add({"revoice_of": sid, "singer": body.singer, "singer_name": g["name"], "pitch": body.pitch,
+                          "title": title}).info()
+
+    @app.get("/api/music/jobs", dependencies=[Depends(auth)])
+    def music_jobs() -> list[dict]:
+        return [s.info() for s in music.songs]
+
+    @app.get("/api/music/jobs/{sid}", dependencies=[Depends(auth)])
+    def music_job(sid: str) -> dict:
+        return song_or_404(sid).info()
+
+    @app.post("/api/music/jobs/{sid}/cancel", dependencies=[Depends(auth)])
+    def music_cancel(sid: str) -> dict:
+        song_or_404(sid)
+        return music.cancel(sid).info()
+
+    @app.post("/api/music/stop", dependencies=[Depends(auth)])
+    def music_stop() -> dict:
+        """Free the GPU now (the voice models load again when used)."""
+        music.release()
+        return music.status()
+
+    @app.get("/api/music/songs", dependencies=[Depends(auth)])
+    def music_songs() -> list[dict]:
+        return music.store.list()
+
+    @app.get("/api/music/songs/{sid}/audio", dependencies=[Depends(auth)])
+    def music_audio(sid: str, download: bool = False, orig: bool = False) -> FileResponse:
+        entry = music.store.get(sid) if SONG_ID.match(sid) else None
+        f = (music.store.dir / entry["orig"] if orig and entry.get("orig") else music.store.path(entry)) if entry else None
+        if not f or not f.exists():
+            raise HTTPException(404, "Không tìm thấy bài hát")
+        safe = re.sub(r"[^\w\- ]+", "", entry.get("title") or "").strip()[:60] or sid
+        media = "audio/mpeg" if f.suffix == ".mp3" else "audio/wav"
+        return FileResponse(f, media_type=media, filename=f"{safe}{f.suffix}" if download else None)
+
+    @app.delete("/api/music/songs/{sid}", dependencies=[Depends(auth)])
+    def music_delete(sid: str) -> dict:
+        if not SONG_ID.match(sid):
+            raise HTTPException(404, "Không tìm thấy bài hát")
+        music.store.delete(sid)
         return {"ok": True}
 
     # ---------- Phòng thu giọng: training data ----------

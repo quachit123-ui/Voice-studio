@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Làm bài hát · Voice Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='12' fill='%23e8402a'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand"><span class="dot"></span>Voice Studio
+      <nav class="nav"><a href="./">Tạo giọng</a><a href="studio.html">Phòng thu giọng</a><a href="music.html" aria-current="page">Làm bài hát</a></nav>
+    </div>
+    <div class="status">
+      <span class="chip" id="aceChip"><span class="led"></span><span id="aceText">ACE-Step</span></span>
+      <button type="button" class="chip chipbtn" id="freeGpu" hidden title="Tắt ACE-Step để trả card đồ hoạ cho mô hình giọng đọc">Trả card cho giọng đọc</button>
+    </div>
+  </header>
+</div>
+
+<main class="wrap band">
+  <h1>Làm bài hát</h1>
+  <p class="lede">Viết lời, chọn phong cách, ACE-Step 1.5 tạo cả giọng hát và nhạc đệm ngay trên máy này. Không cần mạng, không mất phí.</p>
+
+  <section class="panel notice" id="notInstalled" hidden>
+    <p class="lab">Chưa cài ACE-Step</p>
+    <p class="hint">Trang này cần ACE-Step 1.5 cài ở <code id="aceDir"></code>. Xem phần “Làm bài hát” trong HUONG-DAN-CAI-DAT.txt.</p>
+  </section>
+
+  <div class="grid">
+    <section class="panel songform" aria-label="Bài hát mới">
+      <label class="lab" for="title">Tên bài <span>không bắt buộc</span></label>
+      <input type="text" id="title" maxlength="80" placeholder="Ví dụ: Chiều mưa phố nhỏ">
+
+      <label class="lab gap" for="caption">Phong cách nhạc <span id="capCount">0 / 500</span></label>
+      <textarea id="caption" class="short" maxlength="500" placeholder="Mô tả nhạc cụ, nhịp, cảm xúc, giọng hát… Viết tiếng Anh thường cho kết quả sát hơn. Ví dụ: soft piano ballad, warm strings, tender female vocal, nostalgic"></textarea>
+      <div class="presets" id="styles">Gợi ý:</div>
+      <div class="presets" id="voicesChips">Giọng hát:</div>
+
+      <div class="lab gap"><label for="lyrics">Lời bài hát</label> <span id="lyrCount">0 / 4000</span></div>
+      <div class="row tagrow" id="tags"></div>
+      <textarea id="lyrics" maxlength="4000" placeholder="[Verse]&#10;Chiều nay phố nhỏ mưa rơi&#10;Con đường quen vắng bóng người&#10;&#10;[Chorus]&#10;Thôi thì cứ bước đi em ơi&#10;Ngày mai nắng sẽ lên thôi"></textarea>
+      <label class="hint check"><input type="checkbox" id="instrumental"> Nhạc không lời (bỏ qua phần lời)</label>
+
+      <p class="lab gap">Ngôn ngữ hát</p>
+      <div class="seg" role="radiogroup" id="lang">
+        <button type="button" role="radio" data-v="vi" aria-checked="true">Tiếng Việt</button>
+        <button type="button" role="radio" data-v="en" aria-checked="false">Tiếng Anh</button>
+        <button type="button" role="radio" data-v="unknown" aria-checked="false">Khác / tự nhận</button>
+      </div>
+
+      <p class="lab gap"><label for="singer">Giọng hát</label> <span id="singerNote"></span></p>
+      <select id="singer" class="sel">
+        <option value="">Giọng AI của ACE-Step (theo mô tả phong cách)</option>
+      </select>
+      <div class="knob" id="pitchBox" hidden>
+        <p class="lab gap"><label for="pitch">Tông giọng của bạn</label> <span id="pitchText">Giữ nguyên</span></p>
+        <input type="range" id="pitch" min="-12" max="12" step="1" value="0">
+        <p class="hint">Giọng hát AI là nữ mà giọng bạn là nam: thử −12 (thấp một quãng tám). Ngược lại thử +12. Nốt cao bị rè thì hạ xuống 2–3.</p>
+      </div>
+
+      <div class="knob">
+        <p class="lab gap"><label for="dur">Độ dài</label> <span id="durText">Tự động</span></p>
+        <input type="range" id="dur" min="0" max="240" step="10" value="0" aria-describedby="durHint">
+        <p class="hint" id="durHint">Kéo về đầu là tự động: khoảng 4,5 giây cho mỗi dòng lời. Lời dài mà bài ngắn thì model sẽ bỏ bớt câu.</p>
+      </div>
+
+      <details class="add adv">
+        <summary>Nâng cao</summary>
+        <div class="advgrid">
+          <label>Nhịp (BPM)<input type="number" id="bpm" min="40" max="220" placeholder="Tự động"></label>
+          <label>Tông<input type="text" id="key" maxlength="20" placeholder="Ví dụ: C major, A minor"></label>
+          <label>Seed<input type="number" id="seed" min="-1" placeholder="-1 = ngẫu nhiên"></label>
+        </div>
+        <label class="hint check"><input type="checkbox" id="lm"> Bám lời tốt hơn (thêm mô hình ngôn ngữ, chậm gấp đôi)</label>
+        <p class="hint">Cùng seed + cùng nội dung sẽ ra cùng một bài. Seed của mỗi bài đã làm có ở danh sách bên cạnh.</p>
+      </details>
+
+      <button class="go" type="button" id="make">♪ Tạo bài hát</button>
+      <p class="toast" id="toast" role="status"></p>
+      <p class="hint">Card đồ hoạ 6 GB không giữ được cùng lúc mô hình giọng đọc và ACE-Step: khi tạo bài, mô hình giọng đọc được tắt tạm và tự nạp lại khi bạn quay về trang Tạo giọng.</p>
+    </section>
+
+    <div class="left">
+      <section class="panel" aria-label="Giọng hát riêng" id="singerBox">
+        <p class="lab">Giọng hát riêng <span id="singerCount"></span></p>
+        <p class="hint" id="rvcMissing" hidden>Chưa cài RVC ở <code id="rvcDir"></code>. Xem phần “Giọng hát riêng” trong HUONG-DAN-CAI-DAT.txt.</p>
+        <ul class="jobs" id="singers"></ul>
+        <details class="add" id="newSinger">
+          <summary>+ Học giọng mới từ file ghi âm</summary>
+          <p class="hint">Gửi 10–30 phút giọng nói hoặc kể chuyện của bạn (nhiều file cũng được: MP3, M4A, WAV…). Một người nói, không nhạc nền, ít tiếng ồn. App học màu giọng rồi “phủ” lên giọng hát của bài.</p>
+          <label class="hint" for="sgName">Tên giọng</label>
+          <input type="text" id="sgName" maxlength="40" placeholder="Ví dụ: Giọng của tôi">
+          <div class="row"><label class="ghost btn" for="sgFiles">Chọn file ghi âm…</label><span class="meta" id="sgPicked">Chưa chọn file</span></div>
+          <input type="file" id="sgFiles" accept="audio/*,video/*,.m4a,.mp3,.wav,.flac,.ogg,.aac" multiple hidden>
+          <div class="seg" role="radiogroup" id="sgQuality">
+            <button type="button" role="radio" data-v="fast" aria-checked="true">Nhanh (khoảng 45 phút)</button>
+            <button type="button" role="radio" data-v="good" aria-checked="false">Kỹ hơn (khoảng 1,5 giờ)</button>
+          </div>
+          <label class="hint check"><input type="checkbox" id="sgConsent"> Đây là giọng của tôi, hoặc của người đã đồng ý cho tôi dùng.</label>
+          <button class="go small" type="button" id="sgGo">Bắt đầu học giọng</button>
+          <p class="hint">Trong lúc học, card đồ hoạ bận: trang Tạo giọng và việc tạo bài hát sẽ chờ đến khi học xong.</p>
+        </details>
+      </section>
+      <section class="panel" aria-label="Đang làm" id="queueBox" hidden>
+        <p class="lab">Đang làm</p>
+        <ul class="jobs" id="queue"></ul>
+      </section>
+      <section class="panel" aria-label="Bài hát của bạn">
+        <p class="lab">Bài hát của bạn <span id="songCount"></span></p>
+        <ul class="songs" id="songs"></ul>
+      </section>
+    </div>
+  </div>
+
+  <footer>Voice Studio · Bài hát lưu trong thư mục <code>data/songs</code> trên máy này. Bài do AI tạo: một số nền tảng yêu cầu khai báo khi đăng tải.</footer>
+</main>
+
+<div class="login" id="login" hidden>
+  <div class="panel">
+    <h2>Cần đăng nhập</h2>
+    <p class="hint">Voice Studio trên máy này đang bật mật khẩu. Hãy đăng nhập ở trang chính rồi quay lại.</p>
+    <a class="go" href="./">Đến trang đăng nhập</a>
+  </div>
+</div>
+
+<script src="music.js"></script>
+</body>
+</html>

@@ -179,3 +179,35 @@ label.go{display:inline-flex}
 .nav a{white-space:nowrap}
 footer code{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:600px){.nav{margin-left:0;width:100%}.clips{max-height:none}}
+
+/* ---------- Làm bài hát ---------- */
+.songform{display:grid;gap:6px}
+.songform .lab.gap{margin-top:14px}
+textarea.short{min-height:96px;font-size:15px}
+.songform #lyrics{min-height:260px;font-size:16px}
+.songform #lyrics:disabled{opacity:.5}
+.tagrow{gap:6px;margin-bottom:4px}
+.ghost.tag{min-height:34px;padding:0 10px;font-size:13px;font-family:ui-monospace,Consolas,monospace}
+.check{display:flex;gap:8px;align-items:center;font-size:14px;color:var(--ink)}
+.check input{width:18px;height:18px;accent-color:var(--red)}
+.adv{margin:14px 0 4px}
+.advgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.advgrid label{display:grid;gap:4px;font-size:13px;color:var(--mut)}
+.advgrid input{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:8px 10px;min-height:40px;font-size:15px;color:var(--ink)}
+.songform .go{margin-top:14px}
+.songs{list-style:none;margin:0;padding:0;display:grid;gap:10px;max-height:78vh;overflow-y:auto}
+.song{display:grid;gap:4px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;background:var(--bg)}
+.song .sh{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.song .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.song .s{font-size:13px;color:var(--mut)}
+.song .cap{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.song audio{width:100%;height:40px;margin-top:4px}
+.notice{margin-bottom:20px;border-color:var(--warn)}
+.notice code{font-family:ui-monospace,Consolas,monospace}
+@media(max-width:600px){.advgrid{grid-template-columns:minmax(0,1fr)}}
+select.sel{width:100%;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:10px 12px;min-height:44px;font-size:15px}
+label.ghost.btn{cursor:pointer}
+.singer .row{justify-content:space-between}
+.song .alt{display:flex;gap:6px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--mut)}
+.song .alt button{min-height:32px;font-size:13px;padding:0 10px}
+.badge{display:inline-block;padding:0 8px;border-radius:999px;border:1px solid var(--ok);color:var(--ok);font-size:12px;font-weight:600;margin-left:6px}

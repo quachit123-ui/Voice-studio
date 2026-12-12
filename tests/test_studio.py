@@ -264,3 +264,60 @@ def test_trim_silence():
     x = speech(3, lead=1, tail=1)
     y = trim_silence(x, 16000)
     assert 3.0 <= len(y) / 16000 <= 3.5
+
+
+# ---------- Làm bài hát ----------
+def test_song_is_made_listed_downloaded_and_deleted(tmp_path):
+    from voice_studio.music import guess_duration
+
+    c, _ = client(tmp_path)
+    assert c.get("/api/music/status").json()["available"]
+    # Nothing to make: no style and no lyrics.
+    assert c.post("/api/music/songs", json={"caption": "", "lyrics": ""}).status_code == 400
+    lyrics = "[Verse]\nMột\nHai\n\n[Chorus]\nBa\nBốn"
+    j = c.post("/api/music/songs", json={"title": "Chiều mưa", "caption": "piano ballad", "lyrics": lyrics}).json()
+    assert j["duration"] == guess_duration(lyrics, False) == 38  # 4 sung lines, tags not counted
+    done = wait_for(lambda: (x := c.get(f"/api/music/jobs/{j['id']}").json())["state"] == "done" and x)
+    assert done and done["entry"]["title"] == "Chiều mưa" and done["entry"]["seed"] == 1
+    songs = c.get("/api/music/songs").json()
+    assert [s["id"] for s in songs] == [j["id"]]
+    r = c.get(f"/api/music/songs/{j['id']}/audio?download=1")
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and "attachment" in r.headers["content-disposition"]
+    # Instrumental: lyrics ignored, default length.
+    k = c.post("/api/music/songs", json={"caption": "lofi", "lyrics": "la la", "instrumental": True}).json()
+    assert k["duration"] == 90
+    assert c.delete(f"/api/music/songs/{j['id']}").json()["ok"]
+    assert c.get(f"/api/music/songs/{j['id']}/audio").status_code == 404
+    assert c.get("/api/music/jobs/s_000000000000").status_code == 404
+
+
+def test_singer_is_learned_and_sings_songs(tmp_path):
+    c, _ = client(tmp_path)
+    assert c.get("/api/music/status").json()["rvc_available"]
+    short = {"files": ("a.wav", wav(speech(5.0)), "audio/wav")}
+    assert c.post("/api/music/singers", data={"name": "Tôi", "consent": "true"}, files=short).status_code == 400
+    one_min = [("files", ("a.wav", wav(speech(40.0)), "audio/wav")), ("files", ("b.wav", wav(speech(25.0)), "audio/wav"))]
+    assert c.post("/api/music/singers", data={"name": "Tôi"}, files=one_min).status_code == 400  # no consent
+    g = c.post("/api/music/singers", data={"name": "Tôi", "consent": "true"}, files=one_min).json()
+    assert g["minutes"] == 1.1 and g["files"] == 2
+    wait_for(lambda: c.get("/api/music/singers").json()[0]["state"] == "ready")
+
+    body = {"title": "Mưa", "caption": "ballad", "lyrics": "[Verse]\nMột\nHai", "singer": g["id"], "pitch": -3}
+    j = c.post("/api/music/songs", json=body).json()
+    e = wait_for(lambda: (x := c.get(f"/api/music/jobs/{j['id']}").json())["state"] == "done" and x["entry"])
+    assert e["singer_name"] == "Tôi" and e["pitch"] == -3 and e["orig"]
+    assert c.get(f"/api/music/songs/{j['id']}/audio?orig=1").status_code == 200
+    # Sing it again at another pitch, then delete the first song: the copy keeps its own files.
+    k = c.post(f"/api/music/songs/{j['id']}/revoice", json={"singer": g["id"], "pitch": 2}).json()
+    e2 = wait_for(lambda: (x := c.get(f"/api/music/jobs/{k['id']}").json())["state"] == "done" and x["entry"])
+    assert e2["pitch"] == 2 and e2["lyrics"] == body["lyrics"] and e2["title"] == "Mưa · Tôi"
+    c.delete(f"/api/music/songs/{j['id']}")
+    assert c.get(f"/api/music/songs/{k['id']}/audio?orig=1").status_code == 200
+    assert c.delete(f"/api/music/singers/{g['id']}").json()["ok"]
+    assert c.post("/api/music/songs", json=body).status_code == 404
+
+
+def test_page_files_are_revalidated(tmp_path):
+    c, _ = client(tmp_path)
+    assert c.get("/music.js").headers["cache-control"] == "no-cache"
+    assert c.get("/api/music/status").headers.get("cache-control") != "no-cache"
