@@ -191,8 +191,9 @@ def main() -> None:
                                              f"Không mở được. Xem lỗi trong {data / 'app.log'}"))
 
     # Not private: the page's settings and the microphone permission are kept between runs.
+    # The PNG icon is for the macOS Dock only: on Windows WinForms needs an .ico and crashes on a PNG.
     webview.start(open_page, private_mode=False, storage_path=str(data / "webview"),
-                  icon=str(ICON) if ICON.exists() else None)
+                  icon=str(ICON) if MAC and ICON.exists() else None)
     log.info("Voice Studio window closed")
     if server is not None:
         server.should_exit = True

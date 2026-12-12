@@ -2,7 +2,10 @@
 import plistlib
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 from voice_studio.desktop import URL, attachment_name, local_url
 
@@ -24,6 +27,7 @@ def test_attachment_name():
     assert attachment_name(None, "audio") == "audio"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="needs a POSIX shell: execute bits and paths")
 def test_make_mac_app(tmp_path):
     work = tmp_path / "Voice Studio copy"  # a space in the path, as in "E:\VS voice" or ~/Documents/My Apps
     (work / "scripts").mkdir(parents=True)
