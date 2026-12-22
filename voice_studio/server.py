@@ -27,7 +27,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import __version__, sysinfo
+from . import __version__, prosody, sysinfo
 from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut, typed_words
 from .jobs import CHUNK_PIECES, Job, Jobs
 from .music import SONG_ID, FakeWorker, Music, Song, guess_duration
@@ -443,6 +443,15 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         store.add_history(entry)
         return entry
 
+    def speak(e: BaseEngine, text: str, v: dict, temperature: float) -> np.ndarray:
+        """Read text in a voice; prosody tags ([pause], [slow], [emotion:…]…) are acted out, never read aloud."""
+        kw = dict(preset=v["preset"], ref_audio=v["ref_audio"], ref_text=v["ref_text"], trained=v["trained"],
+                  temperature=temperature)
+        if prosody.has_tags(text):
+            return prosody.render(text, lambda parts, styles: e.synthesize_parts(parts, styles=styles, **kw),
+                                  lambda: e.sample_rate)
+        return e.synthesize(text, **kw)
+
     @app.post("/api/tts", dependencies=[Depends(auth)])
     def tts(body: TTSRequest) -> dict:
         text = body.text.strip()
@@ -453,8 +462,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         activate(e)  # loads it if needed; on a 6 GB GPU also frees the other model
         t = time.time()
         try:
-            audio = e.synthesize(text, preset=v["preset"], ref_audio=v["ref_audio"], ref_text=v["ref_text"],
-                                 trained=v["trained"], temperature=body.temperature)
+            audio = speak(e, text, v, body.temperature)
         except RuntimeError as e:
             raise HTTPException(503, str(e))
         except ValueError as e:
@@ -476,8 +484,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                 if job.cancelled:
                     return
                 try:
-                    audio = e.synthesize(job.chunks[i], preset=v["preset"], ref_audio=v["ref_audio"],
-                                         ref_text=v["ref_text"], trained=v["trained"], temperature=job.req.temperature)
+                    audio = speak(e, job.chunks[i], v, job.req.temperature)
                     break
                 except ValueError:
                     raise

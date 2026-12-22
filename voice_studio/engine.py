@@ -213,6 +213,17 @@ class BaseEngine:
     def synthesize(self, text: str, *, preset: Optional[str] = None, ref_audio: Optional[Path] = None,
                    ref_text: Optional[str] = None, trained: Optional[dict] = None,
                    temperature: float = 0.8) -> np.ndarray:
+        return self.synthesize_parts([text], preset=preset, ref_audio=ref_audio, ref_text=ref_text,
+                                     trained=trained, temperature=temperature)[0]
+
+    supports_style = False  # follows a spoken-style instruction ([emotion:…]) per text
+
+    def synthesize_parts(self, texts: list[str], *, preset: Optional[str] = None, ref_audio: Optional[Path] = None,
+                         ref_text: Optional[str] = None, trained: Optional[dict] = None,
+                         temperature: float = 0.8, styles: Optional[list[str]] = None) -> list[np.ndarray]:
+        """Several texts read in the same voice, one clip each (an engine that batches reads them together).
+
+        styles: a spoken-style instruction per text ("" for none), for an engine that supports_style."""
         if self.state in ("idle", "error"):
             self.start()
         if not self._ready.wait(timeout=900) or self.state != "ready":
@@ -228,10 +239,12 @@ class BaseEngine:
                         raise ValueError(f"Giọng đã train chỉ dùng được với VieNeu, không dùng với {self.name}.")
                     if not self.can_use_trained():
                         raise RuntimeError("Máy này chưa cài PyTorch cho giọng đã train. Chạy lại script cài đặt.")
-                    return self._synthesize_trained(text, trained, temperature)
+                    return [self._synthesize_trained(t, trained, temperature) for t in texts]
                 if preset and not self.supports_presets:
                     raise ValueError(f"{self.name} không có giọng có sẵn: hãy chọn một giọng trong “Giọng của tôi”.")
-                return self._synthesize(text, preset, ref_audio, ref_text, temperature)
+                if self.supports_style and styles and any(styles):
+                    return self._synthesize_parts(texts, preset, ref_audio, ref_text, temperature, styles)
+                return self._synthesize_parts(texts, preset, ref_audio, ref_text, temperature)
         finally:
             with self._waiting_lock:
                 self._waiting -= 1
@@ -241,6 +254,9 @@ class BaseEngine:
 
     def _synthesize(self, text, preset, ref_audio, ref_text, temperature) -> np.ndarray:
         raise NotImplementedError
+
+    def _synthesize_parts(self, texts, preset, ref_audio, ref_text, temperature, styles=None) -> list[np.ndarray]:
+        return [self._synthesize(t, preset, ref_audio, ref_text, temperature) for t in texts]
 
     def _synthesize_trained(self, text, trained, temperature) -> np.ndarray:
         raise NotImplementedError
@@ -440,21 +456,45 @@ class QwenEngine(BaseEngine):
         pass  # the prompt needs the transcript, which may still be on its way
 
     def _synthesize(self, text, preset, ref_audio, ref_text, temperature):
+        return self._synthesize_parts([text], preset, ref_audio, ref_text, temperature)[0]
+
+    supports_style = True  # an instruction works with cloned voices too, if gently (1.7B only)
+
+    def _generate(self, batch: list[str], styles: list[str], prompt, temperature: float):
+        """generate_voice_clone, with a style instruction per sentence when there is one.
+
+        qwen_tts only takes instructions for its preset and designed voices, but the model reads them
+        the same way for a cloned voice: hand them to model.generate for this one call."""
+        kw = dict(text=batch, language=[self.language] * len(batch), voice_clone_prompt=prompt * len(batch),
+                  **qwen_sampling(temperature))
+        if not any(styles) or "0.6B" in self.name:
+            return self.model.generate_voice_clone(**kw)
+        inner = self.model.model
+        ids = [self.model._tokenize_texts([self.model._build_instruct_text(s)])[0] if s else None for s in styles]
+        plain = inner.generate
+        inner.generate = lambda **a: plain(instruct_ids=ids, **a)
+        try:
+            return self.model.generate_voice_clone(**kw)
+        finally:
+            del inner.generate  # back to the class method
+
+    def _synthesize_parts(self, texts, preset, ref_audio, ref_text, temperature, styles=None):
         if ref_audio is None:
             raise ValueError(f"{self.name} chỉ đọc bằng giọng đã clone: chọn một giọng trong “Giọng của tôi”.")
         prompt = self._prompt(Path(ref_audio), ref_text)
-        pieces = split_text(text)
-        out, sr = [], 24_000
+        # Every sentence of every text in one queue, so short texts (between pauses) still fill a batch
+        styles = styles or [""] * len(texts)
+        pieces = [(k, p) for k, t in enumerate(texts) for p in split_text(t)]
+        out: list[list[np.ndarray]] = [[] for _ in texts]
+        sr = 24_000
         n = self.batch_size()
         for i in range(0, len(pieces), n):  # small batches: faster on a GPU, bounded memory
-            batch = pieces[i:i + n]
-            wavs, sr = self.model.generate_voice_clone(text=batch, language=[self.language] * len(batch),
-                                                       voice_clone_prompt=prompt * len(batch),
-                                                       **qwen_sampling(temperature))
-            for w in wavs:
-                out += [np.asarray(w, dtype=np.float32).reshape(-1), np.zeros(int(0.25 * sr), np.float32)]
+            batch = [p for _, p in pieces[i:i + n]]
+            wavs, sr = self._generate(batch, [styles[k] for k, _ in pieces[i:i + n]], prompt, temperature)
+            for (k, _), w in zip(pieces[i:i + n], wavs):
+                out[k] += [np.asarray(w, dtype=np.float32).reshape(-1), np.zeros(int(0.25 * sr), np.float32)]
         self.sample_rate = int(sr)
-        return np.concatenate(out[:-1]) if out else np.zeros(0, np.float32)
+        return [np.concatenate(o[:-1]) if o else np.zeros(0, np.float32) for o in out]
 
 
 class FakeEngine(BaseEngine):
@@ -470,6 +510,7 @@ class FakeEngine(BaseEngine):
         self.name = f"Fake {key} (test)"
         self.supports_presets = self.supports_trained = presets
         self.seen: list[dict] = []
+        self.supports_style = not presets  # like Qwen3
         if not presets:  # stands in for Qwen3: sentences per batch, with 3 as this "machine's" recommendation
             self.batch: Optional[int] = None
             self.batch_recommended = lambda: 3
@@ -498,6 +539,12 @@ class FakeEngine(BaseEngine):
 
     def _synthesize_trained(self, text, trained, temperature):
         return self._synthesize(text, None, None, None, temperature)
+
+    def _synthesize_parts(self, texts, preset, ref_audio, ref_text, temperature, styles=None):
+        out = super()._synthesize_parts(texts, preset, ref_audio, ref_text, temperature)
+        for seen, style in zip(self.seen[-len(texts):], styles or [""] * len(texts)):
+            seen["style"] = style
+        return out
 
     def _synthesize(self, text, preset, ref_audio, ref_text, temperature):
         self.seen.append({"text": text, "preset": preset, "ref_audio": ref_audio, "ref_text": ref_text})

@@ -17,6 +17,7 @@ import numpy as np
 import soundfile as sf
 from fastapi import HTTPException
 
+from . import prosody
 from .engine import split_text
 
 log = logging.getLogger("voice_studio.jobs")
@@ -27,6 +28,8 @@ KEEP_FINISHED = 20    # finished jobs still listed, so a page opened later can s
 
 
 def make_chunks(text: str, per: int = CHUNK_PIECES) -> list[str]:
+    if prosody.has_tags(text):  # cut only between sentences, so a [slow]…[/slow] span stays whole
+        return prosody.make_chunks(text, per)
     pieces = split_text(text)
     return [" ".join(pieces[i:i + per]) for i in range(0, len(pieces), per)]
 
@@ -66,7 +69,8 @@ class Job:
                 sr = r
             elif r != sr:
                 raise RuntimeError("Các đoạn có tần số lấy mẫu khác nhau")
-            parts += [a.reshape(-1), np.zeros(int(GAP_SEC * sr), np.float32)]
+            gap = 0.0 if prosody.ends_with_pause(self.chunks[i]) else GAP_SEC  # the chunk ends on its own pause
+            parts += [a.reshape(-1), np.zeros(int(gap * sr), np.float32)]
         return np.concatenate(parts[:-1]), int(sr)
 
     def remove_files(self) -> None:
