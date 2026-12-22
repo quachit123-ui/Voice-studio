@@ -45,7 +45,7 @@ Muốn mở bằng trình duyệt như trước, hoặc cho điện thoại / m�
   rồi trên máy kia mở địa chỉ hiện trong cửa sổ đen.
 - Không mở cửa sổ app và scripts\run.bat cùng lúc: tắt cái này rồi mới mở cái kia.
 
-Model được lưu ở  C:\Users\<tên bạn>\.cache\huggingface  (khoảng 7 GB).
+Model được lưu ngay trong thư mục cài, ở thư mục con  models  (khoảng 7 GB), không lưu vào ổ C.
 
 Làm bài hát (tuỳ chọn, chỉ Windows có card NVIDIA)
 -------------------------------------------------
@@ -145,7 +145,7 @@ Khác biệt trên Mac
 - Phần train giọng riêng (Phòng thu giọng > Train) chỉ chạy trên Windows có card NVIDIA.
 - Trang "Làm bài hát" chưa hỗ trợ Mac: trang sẽ báo "Chưa cài ACE-Step".
 
-Model được lưu ở  ~/.cache/huggingface  (khoảng 7 GB).
+Model được lưu ngay trong thư mục cài, ở thư mục con  models  (khoảng 7 GB).
 
 
 ##########################################################################
@@ -159,7 +159,7 @@ Mang giọng đã clone từ máy cũ sang
 
 Lưu ý
 -----
-- Không xoá thư mục .venv (thư viện) trong thư mục cài, và không xoá thư mục model ở trên.
+- Không xoá thư mục .venv (thư viện) và thư mục models (model) trong thư mục cài.
 - Giọng, lịch sử và cài đặt nằm trong thư mục  data  trong thư mục cài.
 - Bấm chip "Máy" ở đầu trang để xem CPU, RAM, GPU đang dùng bao nhiêu.
-- Gỡ cài đặt: xoá thư mục cài và thư mục model.
+- Gỡ cài đặt: xoá thư mục cài (model nằm luôn trong đó).

@@ -9,3 +9,4 @@ dist/
 uv.lock
 tools/
 Voice Studio.app/
+models/
