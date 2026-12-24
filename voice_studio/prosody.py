@@ -35,6 +35,7 @@ SLOW_RATE = 0.85      # [slow]: 85 % of the speed
 FAST_RATE = 1.12      # [fast]
 EMPH_RATE = 0.93      # [emphasis]: a little slower...
 EMPH_GAIN_DB = 2.5    # ...and louder
+MIN_SPEED, MAX_SPEED = 0.7, 1.4  # the page's speed slider: past this the voice sounds processed
 
 
 def has_tags(text: str) -> bool:
@@ -183,8 +184,8 @@ def stretch(audio: np.ndarray, sr: int, rate: float) -> np.ndarray:
     return y[:n_out]
 
 
-def apply_fx(audio: np.ndarray, sr: int, fx: tuple) -> np.ndarray:
-    rate, gain_db = 1.0, 0.0
+def apply_fx(audio: np.ndarray, sr: int, fx: tuple, speed: float = 1.0) -> np.ndarray:
+    rate, gain_db = speed, 0.0
     if "slow" in fx:
         rate *= SLOW_RATE
     if "fast" in fx:
@@ -200,8 +201,10 @@ def apply_fx(audio: np.ndarray, sr: int, fx: tuple) -> np.ndarray:
 
 
 def render(text: str, read: Callable[[list[str], list[str]], list[np.ndarray]],
-           sample_rate: Callable[[], int]) -> np.ndarray:
-    """Read tagged text: `read(texts, styles)` turns texts into clips (one batch); `sample_rate` is asked after."""
+           sample_rate: Callable[[], int], speed: float = 1.0) -> np.ndarray:
+    """Read tagged text: `read(texts, styles)` turns texts into clips (one batch); `sample_rate` is asked after.
+
+    speed changes the speech, on top of [slow] / [fast]; pauses asked for with a tag keep their length."""
     segs = parse(text)
     parts = [s for s in segs if "text" in s]
     if not parts:
@@ -214,7 +217,7 @@ def render(text: str, read: Callable[[list[str], list[str]], list[np.ndarray]],
         if "pause" in s:
             gap = (gap or 0.0) + s["pause"] if out else None  # a pause before any speech is dropped
             continue
-        clip = apply_fx(trim(next(clips), sr), sr, s["fx"])
+        clip = apply_fx(trim(next(clips), sr), sr, s["fx"], speed)
         if out:
             sec = (DEFAULT_GAP if gap is None else gap) - 2 * KEEP  # the kept ends are part of the pause
             out.append(np.zeros(int(max(sec, 0.0) * sr), np.float32))

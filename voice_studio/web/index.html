@@ -141,6 +141,15 @@
         <p class="hint">Thấp: đều và ổn định. Cao: nhiều ngữ điệu hơn nhưng dễ lỗi hơn.</p>
       </div>
 
+      <div class="knob">
+        <p class="lab"><label for="speed">Tốc độ đọc</label><span id="speedv">Bình thường</span></p>
+        <input type="range" id="speed" min="0.7" max="1.4" step="0.05" value="1">
+        <div class="ticks ends" aria-hidden="true"><span>Chậm</span><span>Nhanh</span></div>
+        <p class="hint">Giữ nguyên cao độ giọng. Dùng cho lần “Tạo giọng” tới.</p>
+        <button class="ghost" id="speedTake" type="button" hidden>Đổi tốc độ bản thu đang mở</button>
+        <button class="linkbtn" id="speedReset" type="button" hidden>Về bình thường</button>
+      </div>
+
       <div class="knob" id="batchKnob" hidden>
         <p class="lab"><label for="batch">Số câu mỗi lượt</label><span id="batchv"></span></p>
         <input type="range" id="batch" min="1" max="8" step="1" value="3">

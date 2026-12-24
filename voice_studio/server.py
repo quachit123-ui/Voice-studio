@@ -116,6 +116,11 @@ class TTSRequest(BaseModel):
     voice_id: str
     engine: str = Field(default="vieneu", pattern="^[a-z0-9]{1,20}$")
     temperature: float = Field(default=0.8, ge=0.3, le=1.2)
+    speed: float = Field(default=1.0, ge=prosody.MIN_SPEED, le=prosody.MAX_SPEED)
+
+
+class SpeedRequest(BaseModel):
+    speed: float = Field(ge=prosody.MIN_SPEED, le=prosody.MAX_SPEED)
 
 
 class BatchRequest(BaseModel):
@@ -445,23 +450,25 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         return v
 
     def save_take(text: str, voice_id: str, voice_name: str, e: BaseEngine, audio: np.ndarray, sr: int,
-                  took: float) -> dict:
+                  took: float, speed: float = 1.0) -> dict:
         hid = new_id("h")
         sf.write(store.hist_dir / f"{hid}.wav", audio, sr, subtype="PCM_16")
         entry = {"id": hid, "text": text, "voice_id": voice_id, "voice": voice_name,
                  "lang": lang_of(text), "duration": round(len(audio) / sr, 2),
-                 "took": round(took, 2), "engine": e.name, "engine_id": e.key, "device": e.device, "created": time.time()}
+                 "took": round(took, 2), "engine": e.name, "engine_id": e.key, "device": e.device, "created": time.time(),
+                 "speed": speed}
         store.add_history(entry)
         return entry
 
-    def speak(e: BaseEngine, text: str, v: dict, temperature: float) -> np.ndarray:
+    def speak(e: BaseEngine, text: str, v: dict, temperature: float, speed: float = 1.0) -> np.ndarray:
         """Read text in a voice; prosody tags ([pause], [slow], [emotion:…]…) are acted out, never read aloud."""
         kw = dict(preset=v["preset"], ref_audio=v["ref_audio"], ref_text=v["ref_text"], trained=v["trained"],
                   temperature=temperature)
         if prosody.has_tags(text):
             return prosody.render(text, lambda parts, styles: e.synthesize_parts(parts, styles=styles, **kw),
-                                  lambda: e.sample_rate)
-        return e.synthesize(text, **kw)
+                                  lambda: e.sample_rate, speed)
+        audio = e.synthesize(text, **kw)
+        return prosody.stretch(audio, e.sample_rate, speed)
 
     @app.post("/api/tts", dependencies=[Depends(auth)])
     def tts(body: TTSRequest) -> dict:
@@ -473,12 +480,12 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         activate(e)  # loads it if needed; on a 6 GB GPU also frees the other model
         t = time.time()
         try:
-            audio = speak(e, text, v, body.temperature)
+            audio = speak(e, text, v, body.temperature, body.speed)
         except RuntimeError as e:
             raise HTTPException(503, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
-        return save_take(text, body.voice_id, v["name"], e, audio, e.sample_rate, time.time() - t)
+        return save_take(text, body.voice_id, v["name"], e, audio, e.sample_rate, time.time() - t, body.speed)
 
     # ---------- long texts: background jobs, chunk by chunk, with progress ----------
     jobs = Jobs(store.root / "jobs")
@@ -495,7 +502,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                 if job.cancelled:
                     return
                 try:
-                    audio = speak(e, job.chunks[i], v, job.req.temperature)
+                    audio = speak(e, job.chunks[i], v, job.req.temperature, job.req.speed)
                     break
                 except ValueError:
                     raise
@@ -505,7 +512,7 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                     log.warning("Job %s chunk %d failed (%s), retrying", job.id, i + 1, err)
             job.save_chunk(i, audio, e.sample_rate)
         audio, sr = job.joined()
-        job.entry = save_take(job.text, job.req.voice_id, v["name"], e, audio, sr, job.elapsed())
+        job.entry = save_take(job.text, job.req.voice_id, v["name"], e, audio, sr, job.elapsed(), job.req.speed)
 
     jobs.start(run_job)
 
@@ -551,6 +558,28 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(404, "Không tìm thấy bản thu")
         name = f"voice-studio-{hid}.wav"
         return FileResponse(f, media_type="audio/wav", filename=name if download else None)
+
+    @app.post("/api/history/{hid}/speed", dependencies=[Depends(auth)])
+    def respeed(hid: str, body: SpeedRequest) -> dict:
+        """A copy of a take at another speed (1 = the voice's own), in seconds and without the model."""
+        items = {h["id"]: h for h in store.history()}
+        entry = items.get(hid)
+        if entry is None:
+            raise HTTPException(404, "Không tìm thấy bản thu")
+        # Always worked out from the take that was read, so trying several speeds does not wear the sound
+        src = items.get(entry.get("source_id", ""), entry)
+        f = store.hist_dir / f"{src['id']}.wav"
+        if not f.exists():
+            raise HTTPException(404, "Không tìm thấy bản thu")
+        t = time.time()
+        audio, sr = sf.read(str(f), dtype="float32")
+        audio = prosody.stretch(audio, sr, body.speed / src.get("speed", 1.0))
+        new = {**src, "id": new_id("h"), "source_id": src["id"], "speed": body.speed, "created": time.time(),
+               "duration": round(len(audio) / sr, 2)}
+        sf.write(store.hist_dir / f"{new['id']}.wav", audio, sr, subtype="PCM_16")
+        new["took"] = round(time.time() - t, 2)
+        store.add_history(new)
+        return new
 
     @app.delete("/api/history/{hid}", dependencies=[Depends(auth)])
     def delete_history(hid: str) -> dict:

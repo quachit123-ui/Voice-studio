@@ -126,3 +126,25 @@ def test_style_reaches_qwen_only(tmp_path):
     assert not any("[" in x["text"] for x in q.seen)
     r = c.post("/api/tts", json={"text": STYLED, "voice_id": "preset:Hải Đăng"})
     assert r.status_code == 200 and "style" not in engines["vieneu"].seen[-1] or not engines["vieneu"].seen[-1]["style"]
+
+
+def test_speed_slider(tmp_path):
+    clip = lambda texts, styles: [tone(1.0) for _ in texts]
+    slow = prosody.render("One. [pause 500ms] Two.", clip, lambda: SR, 0.8)
+    assert abs(len(slow) / SR - (2 / 0.8 + 0.5 - 2 * prosody.KEEP)) < 0.05  # speech slower, the pause as asked
+    c, _ = client(tmp_path)
+    text = "Đây là một câu thử khá dài để đo tốc độ đọc."
+    say = lambda **kw: c.post("/api/tts", json={"text": text, "voice_id": "preset:Hải Đăng", **kw})
+    base = say().json()
+    fast = say(speed=1.25).json()
+    assert base["speed"] == 1 and abs(fast["duration"] - base["duration"] / 1.25) < 0.05
+    assert say(speed=3).status_code == 422
+    # A finished take at another speed: a copy, always worked out from the take that was read
+    a = c.post(f"/api/history/{base['id']}/speed", json={"speed": 0.8}).json()
+    b = c.post(f"/api/history/{a['id']}/speed", json={"speed": 1.25}).json()
+    assert b["source_id"] == base["id"] and abs(b["duration"] - base["duration"] / 1.25) < 0.05
+    assert abs(a["duration"] - base["duration"] / 0.8) < 0.05 and len(c.get("/api/history").json()) == 4
+    assert c.get(f"/api/history/{b['id']}/audio").status_code == 200
+    assert c.post("/api/history/h_000000000000/speed", json={"speed": 0.8}).status_code == 404
+    j = c.post("/api/jobs", json={"text": text, "voice_id": "preset:Hải Đăng", "speed": 0.8}).json()
+    assert abs(job_state(c, j["id"], "done")["entry"]["duration"] - a["duration"]) < 0.05

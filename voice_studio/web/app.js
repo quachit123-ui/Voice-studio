@@ -370,6 +370,27 @@ $('temp').value = store.get('temp', 0.8);
 const tempLabel = () => { const v = +$('temp').value; $('tempv').textContent = v <= 0.6 ? 'Ổn định' : v >= 1.0 ? 'Nhiều ngữ điệu' : 'Vừa'; };
 $('temp').addEventListener('input', () => { tempLabel(); store.set('temp', +$('temp').value); });
 
+const speedText = v => `${v.toFixed(2).replace(/0$/, '').replace('.', ',')}×`;
+$('speed').value = store.get('speed', 1);
+function speedLabel() {
+  const v = +$('speed').value, own = st.take?.speed ?? 1;
+  $('speedv').textContent = v === 1 ? 'Bình thường' : `${v < 1 ? 'Chậm' : 'Nhanh'} · ${speedText(v)}`;
+  $('speedReset').hidden = v === 1;
+  $('speedTake').hidden = !st.take || Math.abs(v - own) < 0.01;  // the open take already has this speed
+}
+$('speed').addEventListener('input', () => { store.set('speed', +$('speed').value); speedLabel(); });
+$('speedReset').addEventListener('click', () => { $('speed').value = 1; store.set('speed', 1); speedLabel(); });
+$('speedTake').addEventListener('click', async () => {
+  if (!st.take) return;
+  const b = $('speedTake'); b.disabled = true; b.textContent = 'Đang đổi…';
+  try {
+    const entry = await getJSON(`/api/history/${st.take.id}/speed`, { method: 'POST', json: { speed: +$('speed').value } });
+    stopAudio(); st.hist.unshift(entry); await setTake(entry); renderHist();
+    toast(`Đã tạo bản tốc độ ${speedText(entry.speed)}. Bản cũ vẫn còn trong lịch sử.`);
+  } catch (err) { toast(err.message); }
+  finally { b.disabled = false; b.textContent = 'Đổi tốc độ bản thu đang mở'; }
+});
+
 function updateGo() {
   const e = engInfo(), ready = e ? e.state === 'ready' : st.status?.state === 'ready';
   $('go').disabled = st.busy || !ready || !txt.value.trim() || !st.voice;
@@ -387,7 +408,7 @@ async function generate() {
   stopAudio();
   st.busy = true; updateGo();
   try {
-    const job = await getJSON('/api/jobs', { method: 'POST', json: { text: txt.value, voice_id: st.voice, engine: st.engine, temperature: +$('temp').value } });
+    const job = await getJSON('/api/jobs', { method: 'POST', json: { text: txt.value, voice_id: st.voice, engine: st.engine, temperature: +$('temp').value, speed: +$('speed').value } });
     trackJob(job);
   } catch (err) { toast(err.message); st.busy = false; updateGo(); }
 }
@@ -465,9 +486,9 @@ async function peaksFor(entry) {
   } finally { ctx.close(); }
 }
 async function setTake(entry) {
-  st.take = entry; $('empty').hidden = !!entry;
+  st.take = entry; $('empty').hidden = !!entry; speedLabel();
   $('takeTitle').textContent = entry ? 'Bản thu mới nhất' : 'Bản thu';
-  $('takeMeta').textContent = entry ? `${entry.voice} · ${entry.lang === 'vi' ? 'Tiếng Việt' : 'English'} · ${entry.text.length} ký tự` : 'Chưa có bản thu nào';
+  $('takeMeta').textContent = entry ? `${entry.voice} · ${entry.lang === 'vi' ? 'Tiếng Việt' : 'English'} · ${entry.text.length} ký tự${(entry.speed ?? 1) !== 1 ? ' · ' + speedText(entry.speed) : ''}` : 'Chưa có bản thu nào';
   $('play').disabled = !entry;
   const dl = $('dl');
   if (entry) { dl.href = withToken(`/api/history/${entry.id}/audio?download=1`); dl.setAttribute('aria-disabled', 'false'); }
@@ -530,7 +551,7 @@ function renderHist() {
     return `<li>
       <button class="mini" type="button" data-play="${esc(h.id)}" aria-label="${on ? 'Tạm dừng' : 'Phát'}">${on ? PAUSE : PLAY}</button>
       <span><span class="t" title="${esc(h.text)}">${esc(h.text)}</span>
-        <span class="s">${esc(h.voice)} · ${h.lang === 'vi' ? 'Tiếng Việt' : 'English'} · ${when.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })} · tạo trong ${h.took.toFixed(1)}s</span></span>
+        <span class="s">${esc(h.voice)} · ${h.lang === 'vi' ? 'Tiếng Việt' : 'English'} · ${when.toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })} ${(h.speed ?? 1) !== 1 ? ' · ' + speedText(h.speed) : ''} · tạo trong ${h.took.toFixed(1)}s</span></span>
       <span class="dur">${fmt(h.duration)}</span>
       <a class="icon dlh" href="${esc(withToken(`/api/history/${h.id}/audio?download=1`))}" title="Tải WAV" style="display:grid;place-items:center;text-decoration:none">⇩</a>
       <button class="icon" type="button" data-del="${esc(h.id)}" title="Xoá">✕</button></li>`;
@@ -556,6 +577,6 @@ async function loadAll() {
   try { await Promise.all([loadVoices(), loadHistory()]); } catch (err) { if (err.message !== 'Cần đăng nhập') toast(err.message); }
 }
 txt.value = store.get('draft', '') || PRESET_TEXTS[0];
-setCloneEngine(st.engine); tempLabel(); updCount(); renderVoices(); renderHist(); updPlayBtn();
+setCloneEngine(st.engine); tempLabel(); speedLabel(); updCount(); renderVoices(); renderHist(); updPlayBtn();
 pollStatus().then(loadAll).then(resumeJob);
 }
