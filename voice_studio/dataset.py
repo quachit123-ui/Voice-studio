@@ -396,6 +396,30 @@ def sentence_cut(words: list[Word], min_len: float = 3.0, wav: Optional[np.ndarr
     return cut, re.sub(r"\s+", " ", "".join(w.text for w in words[: i + 1])).strip()
 
 
+def stray_tail(wav: np.ndarray, sr: int, after: float, gap: float = 0.15) -> Optional[float]:
+    """Where to cut a clip whose last word ends around `after` seconds but which goes on with another sound.
+
+    A recording trimmed at 15 s may stop just inside the next sentence. Whisper drops such a scrap (the
+    "S" of "Since..."), but Qwen3 speaks on from it and puts that hiss in front of what it reads.
+    Returns the middle of the last silence of at least `gap` seconds with sound after it, else None.
+    """
+    hop = max(1, sr // 100)
+    n = len(wav) // hop
+    if n < 10:
+        return None
+    rms = np.sqrt(np.mean(wav[:n * hop].reshape(n, hop) ** 2, axis=1))
+    loud = rms > np.percentile(rms, 95) * 10 ** (-35 / 20)
+    on = np.flatnonzero(loud)
+    if not len(on):
+        return None
+    for a, b in zip(on[-2::-1], on[:0:-1]):  # neighbouring loud frames, from the end
+        if b / 100 <= after - 0.1:
+            break
+        if (b - a) / 100 >= gap:
+            return (a + 1 + b) / 200
+    return None
+
+
 class Transcriber:
     """faster-whisper, loaded on first use and unloaded when the import queue is empty."""
 

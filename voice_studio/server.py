@@ -28,7 +28,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import __version__, prosody, sysinfo
-from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut, typed_words
+from .dataset import Dataset, lang_of, FakeTranscriber, Importer, Transcriber, sentence_cut, stray_tail, typed_words
 from .jobs import CHUNK_PIECES, Job, Jobs
 from .music import SONG_ID, FakeWorker, Music, Song, guess_duration
 from .singers import FakeRunner, Singers
@@ -39,7 +39,7 @@ WEB_DIR = Path(__file__).parent / "web"
 SHORT_TEXT = 3000  # one request, /api/tts
 MAX_TEXT = 30000  # a background job, /api/jobs
 MIN_REF_SEC, MAX_REF_SEC = 2.0, 15.0
-QWEN_REF_V = 2  # version of the rule that makes ref_qwen.wav; voices made by an older one are redone
+QWEN_REF_V = 4  # version of the rule that makes ref_qwen.wav; voices made by an older one are redone
 ID_RE = re.compile(r"^[a-z]_[0-9a-f]{12}$")
 
 
@@ -254,10 +254,21 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                         if wav.ndim > 1:
                             wav = wav.mean(axis=1)
                         # A typed text is checked against what is heard: it may go on past the clip.
-                        cut = sentence_cut(typed_words(words, typed) if typed else words, wav=wav, sr=sr)
+                        spoken = typed_words(words, typed) if typed else words
+                        cut = sentence_cut(spoken, wav=wav, sr=sr)
                         meta["qwen_ref_v"] = QWEN_REF_V
-                        if cut is None:
-                            meta["qwen_ref"], meta["qwen_ref_text"] = "ref.wav", typed or heard
+                        if cut is None:  # the clip ends a sentence: all of it, with only the words it has
+                            text = re.sub(r"\s+", " ", "".join(w.text for w in spoken)).strip()
+                            if spoken is words and typed:  # nothing typed was heard: trust the person
+                                text = typed
+                            meta["qwen_ref"], meta["qwen_ref_text"] = "ref.wav", text
+                            tail = stray_tail(wav, sr, words[-1].end) if words else None
+                            if tail is not None and spoken is words and typed:
+                                tail = None  # the text may well cover that sound
+                            if tail is not None:
+                                sf.write(d / "ref_qwen.wav", wav[: int(tail * sr)], sr, subtype="PCM_16")
+                                meta["qwen_ref"] = "ref_qwen.wav"
+                                log.info("Reference of %s: stray sound after its last word cut (%.1fs)", vid, tail)
                         elif cut[0] > 0:
                             sf.write(d / "ref_qwen.wav", wav[: int(cut[0] * sr)], sr, subtype="PCM_16")
                             meta["qwen_ref"], meta["qwen_ref_text"] = "ref_qwen.wav", cut[1]

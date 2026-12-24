@@ -321,3 +321,23 @@ def test_page_files_are_revalidated(tmp_path):
     c, _ = client(tmp_path)
     assert c.get("/music.js").headers["cache-control"] == "no-cache"
     assert c.get("/api/music/status").headers.get("cache-control") != "no-cache"
+
+
+def test_typed_text_runs_past_a_clip_that_ends_a_sentence(tmp_path):
+    # A 63 s recording trimmed to 15 s right at a full stop, with the text of all of it: Qwen3 must only
+    # get the words that are in the clip, or it reads the rest into every sentence.
+    c, engines = client(tmp_path)
+    heard = "Lời mẫu nhận dạng tự động."  # what FakeTranscriber hears
+    v = c.post("/api/voices", data={"name": "Brian", "engine": "qwen", "ref_text": heard + " Câu này không có trong đoạn mẫu."},
+               files={"file": ("r.wav", wav(speech(5)), "audio/wav")}).json()
+    r = c.post("/api/tts", json={"text": "Good morning.", "voice_id": v["id"], "engine": "qwen"})
+    assert r.status_code == 200 and engines["qwen"].seen[-1]["ref_text"] == heard
+
+
+def test_scrap_of_the_next_sentence_is_cut_off_the_reference():
+    from voice_studio.dataset import stray_tail
+    sr = 16000
+    clip = np.concatenate([speech(5, sr, tail=0.7), 0.1 * np.random.default_rng(0).normal(size=int(0.2 * sr)).astype("float32")])
+    assert 5.0 < stray_tail(clip, sr, after=4.9) < 5.7           # "...decline.    S"
+    assert stray_tail(speech(5, sr, tail=0.7), sr, after=4.9) is None  # only silence after the last word
+    assert stray_tail(clip, sr, after=5.95) is None              # that sound is the last word itself
