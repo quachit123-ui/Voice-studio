@@ -9,16 +9,22 @@ Vietnamese names work too: [ngắt 300ms], [chậm]…[/chậm], [nhanh]…[/nha
 
 [emotion:Calm, curious.] sets how the text after it is spoken, up to the next [emotion:…] (empty to
 stop). Only Qwen3 follows it, and gently: its cloned voices were not trained on instructions.
+A tag on part of a sentence ("gave Iran [emphasis]a reactor[/emphasis]") does not cut it: the sentence
+is read whole, then the tagged words are found in the audio (speech recognition) and changed in place.
 Other bracketed words, such as VieNeu's [cười], are left in the text for the model.
 """
 from __future__ import annotations
 
+import difflib
+import logging
 import re
 from typing import Callable, Optional
 
 import numpy as np
 
 from .engine import split_text
+
+log = logging.getLogger("voice_studio.prosody")
 
 PAUSE_RE = r"\[\s*(?:pause|break|ngắt|nghỉ)\s*(\d+(?:[.,]\d+)?)\s*(ms|s|giây)?\s*\]"
 SPAN_NAMES = {"slow": "slow", "chậm": "slow", "fast": "fast", "nhanh": "fast", "emphasis": "emphasis",
@@ -31,6 +37,7 @@ MAX_STYLE = 300
 DEFAULT_GAP = 0.35    # silence between parts with no pause tag between them (about what the model leaves)
 KEEP = 0.03           # kept of the model's silence at each end of a part: soft starts and ends stay whole
 MAX_PAUSE = 10.0
+SENTENCE_END = re.compile(r"[.!?…:;][\"'”’)\]]*$")
 SLOW_RATE = 0.85      # [slow]: 85 % of the speed
 FAST_RATE = 1.12      # [fast]
 EMPH_RATE = 0.93      # [emphasis]: a little slower...
@@ -51,6 +58,8 @@ def _pause_sec(value: str, unit: Optional[str]) -> float:
 def parse(text: str) -> list[dict]:
     """[{"text": str, "fx": ("slow",…), "style": str} | {"pause": seconds}], neighbouring text alike merged.
 
+    "join": True marks text that goes on in the middle of the sentence before it.
+
     A span left open runs to the end of the text; a closing tag with nothing open is ignored."""
     out: list[dict] = []
     open_fx: list[str] = []
@@ -64,8 +73,15 @@ def parse(text: str) -> list[dict]:
         if out and "text" in out[-1] and out[-1]["fx"] == fx and out[-1]["style"] == style:
             out[-1]["text"] += s
         else:
-            out.append({"text": s, "fx": fx, "style": style})
+            seg = {"text": s, "fx": fx, "style": style}
+            if out and "text" in out[-1] and (not re.search(r"\w", s) or out[-1]["style"] == style
+                                              and "\n" not in between[0] + s[:len(s) - len(s.lstrip())]
+                                              and not SENTENCE_END.search(out[-1]["text"].rstrip())):
+                seg["join"] = True
+            out.append(seg)
+        between[0] = s[len(s.rstrip()):]
 
+    between = [""]  # the white space the last text ended with
     pos = 0
     for m in TAG_RE.finditer(text):
         add_text(text[pos:m.start()])
@@ -102,6 +118,25 @@ def _tag(seg: dict, style: str = "") -> str:
     return s if seg["style"] == style else f"[emotion:{seg['style']}] {s}"
 
 
+def _glue(a: str, b: str) -> str:
+    """a then b, with a space unless b is closing punctuation or a ends on an opening quote."""
+    return a + ("" if re.match(r"[,.;:!?…”’)]", b) or re.search(r"[“‘(]$", a) else " ") + b
+
+
+def utterances(segs: list[dict]) -> list[dict]:
+    """segs with the parts of one sentence put together: {"parts": [seg…], "text", "style"} | {"pause": s}."""
+    out: list[dict] = []
+    for s in segs:
+        if "pause" in s:
+            out.append(s)
+        elif s.get("join") and out and "parts" in out[-1]:
+            out[-1]["parts"].append(s)
+            out[-1]["text"] = _glue(out[-1]["text"], s["text"])
+        else:
+            out.append({"parts": [s], "text": s["text"], "style": s["style"]})
+    return out
+
+
 def make_chunks(text: str, per: int) -> list[str]:
     """Chunks of about `per` sentences for a long job, cut only between sentences: tags stay whole.
 
@@ -111,24 +146,29 @@ def make_chunks(text: str, per: int) -> list[str]:
         if "pause" in seg:
             units.append(seg)
         else:
-            units += [{"text": s, "fx": seg["fx"], "style": seg["style"]} for s in split_text(seg["text"])]
+            new = [{"text": s, "fx": seg["fx"], "style": seg["style"]} for s in split_text(seg["text"])]
+            if new and seg.get("join"):
+                new[0]["join"] = True  # the rest of a sentence stays in the chunk of its start
+            units += new
     chunks: list[list[dict]] = [[]]
     count = 0
     for u in units:
-        if "text" in u and count == per:
+        starts = "text" in u and not u.get("join")
+        if starts and count >= per:
             chunks.append([])
             count = 0
         chunks[-1].append(u)
-        count += "text" in u
+        count += starts
     out = []
     for c in chunks:
         if not any("text" in u for u in c):
             continue
-        tags, style = [], ""
+        tags, style = "", ""
         for u in c:
-            tags.append(_tag(u, style))
+            t = _tag(u, style)
+            tags += t if not tags or (u.get("join") and re.match(r"[,.;:!?…”’)]", u["text"])) else " " + t
             style = u.get("style", style)
-        out.append(" ".join(tags))
+        out.append(tags)
     return out
 
 
@@ -200,12 +240,70 @@ def apply_fx(audio: np.ndarray, sr: int, fx: tuple, speed: float = 1.0) -> np.nd
     return out.astype(np.float32)
 
 
+def _tokens(s: str) -> list[str]:
+    return [t for t in (re.sub(r"[^\w]", "", w.lower()) for w in s.split()) if t]
+
+
+def find_parts(texts: list[str], words: list, audio: np.ndarray, sr: int) -> Optional[list[float]]:
+    """The times (s) where each text after the first starts in a clip that says them all, or None if unsure.
+
+    words: what was heard, with .text .start .end. The cut goes to the quietest spot between two words."""
+    toks = [_tokens(t) for t in texts]
+    said = [t for p in toks for t in p]
+    pairs = [(t, w) for w in words for t in _tokens(w.text)]
+    match = {}
+    for blk in difflib.SequenceMatcher(None, said, [t for t, _ in pairs], autojunk=False).get_matching_blocks():
+        for k in range(blk.size):
+            match[blk.a + k] = pairs[blk.b + k][1]
+    hop = max(1, sr // 200)
+    cuts, edge = [], 0
+    for p in toks[:-1]:
+        edge += len(p)
+        left = next((i for i in range(edge - 1, max(-1, edge - 3), -1) if i in match), None)
+        right = next((i for i in range(edge, min(len(said), edge + 2)) if i in match), None)
+        if left is None or right is None:
+            return None
+        lo, hi = match[left].end - 0.08, max(match[right].start, match[left].end) + 0.08
+        a = max(0, int(lo * sr))
+        x = audio[a:max(a + hop, int(hi * sr))]
+        n = len(x) // hop
+        if n < 1:
+            return None
+        cuts.append((a + (int(np.argmin(np.mean(x[:n * hop].reshape(n, hop) ** 2, axis=1))) + 0.5) * hop) / sr)
+    return cuts if all(b > a for a, b in zip([0.0] + cuts, cuts)) else None
+
+
+def _apply_inside(audio: np.ndarray, sr: int, parts: list[dict], speed: float, align) -> np.ndarray:
+    """The effects of the parts of one sentence, each on its own words; as read if they cannot be found."""
+    try:
+        cuts = find_parts([p["text"] for p in parts], align(audio, sr), audio, sr) if align else None
+    except Exception as e:
+        log.warning("Could not find the tagged words: %s", e)
+        cuts = None
+    if cuts is None:
+        return stretch(audio, sr, speed)
+    at = [0] + [int(c * sr) for c in cuts] + [len(audio)]
+    fade = int(0.005 * sr)
+    out = np.zeros(0, np.float32)
+    for p, a, b in zip(parts, at, at[1:]):
+        x = apply_fx(audio[a:b], sr, p["fx"], speed)
+        k = min(fade, len(out), len(x))
+        if k:
+            r = np.linspace(0, 1, k, dtype=np.float32)
+            x = np.concatenate([out[-k:] * (1 - r) + x[:k] * r, x[k:]])
+            out = out[:-k]
+        out = np.concatenate([out, x])
+    return out
+
+
 def render(text: str, read: Callable[[list[str], list[str]], list[np.ndarray]],
-           sample_rate: Callable[[], int], speed: float = 1.0) -> np.ndarray:
+           sample_rate: Callable[[], int], speed: float = 1.0,
+           align: Optional[Callable[[np.ndarray, int], list]] = None) -> np.ndarray:
     """Read tagged text: `read(texts, styles)` turns texts into clips (one batch); `sample_rate` is asked after.
 
-    speed changes the speech, on top of [slow] / [fast]; pauses asked for with a tag keep their length."""
-    segs = parse(text)
+    speed changes the speech, on top of [slow] / [fast]; pauses asked for with a tag keep their length.
+    align(audio, sr) gives the words heard in a clip: needed for tags on part of a sentence."""
+    segs = utterances(parse(text))
     parts = [s for s in segs if "text" in s]
     if not parts:
         raise ValueError("Văn bản trống (chỉ có nhãn ngữ điệu)")
@@ -217,7 +315,9 @@ def render(text: str, read: Callable[[list[str], list[str]], list[np.ndarray]],
         if "pause" in s:
             gap = (gap or 0.0) + s["pause"] if out else None  # a pause before any speech is dropped
             continue
-        clip = apply_fx(trim(next(clips), sr), sr, s["fx"], speed)
+        clip = trim(next(clips), sr)
+        clip = apply_fx(clip, sr, s["parts"][0]["fx"], speed) if len(s["parts"]) == 1 \
+            else _apply_inside(clip, sr, s["parts"], speed, align)
         if out:
             sec = (DEFAULT_GAP if gap is None else gap) - 2 * KEEP  # the kept ends are part of the pause
             out.append(np.zeros(int(max(sec, 0.0) * sr), np.float32))

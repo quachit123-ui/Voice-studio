@@ -32,7 +32,7 @@ def test_tags_are_parsed():
     assert texts[-1]["fx"] == ("emphasis",)
     assert not any("[" in s["text"] for s in texts)
     vi = prosody.parse("[nhấn]Xin chào[/nhấn] [ngắt 1,5 giây] [cười] nhé [chậm]một [emphasis]hai[/emphasis]")
-    assert [{k: v for k, v in x.items() if k != "style"} for x in vi] == [
+    assert [{k: v for k, v in x.items() if k not in ("style", "join")} for x in vi] == [
         {"text": "Xin chào", "fx": ("emphasis",)}, {"pause": 1.5}, {"text": "[cười] nhé", "fx": ()},
         {"text": "một", "fx": ("slow",)}, {"text": "hai", "fx": ("emphasis", "slow")}]
     assert prosody.parse("a [PAUSE 2s] b [pause 99s]")[1] == {"pause": 2.0}
@@ -68,9 +68,9 @@ def test_render_puts_exact_pauses_and_effects():
         silence = np.zeros(int(0.2 * SR), np.float32)  # the model's own silence at both ends: trimmed
         return [np.concatenate([silence, tone(1.0), silence]) for _ in texts]
 
-    out = prosody.render("One. [pause 500ms] [slow]Two.[/slow] Three [emphasis]four[/emphasis] [pause 1s]",
+    out = prosody.render("One. [pause 500ms] [slow]Two.[/slow] Three. [emphasis]four[/emphasis] [pause 1s]",
                          read, lambda: SR)
-    assert read_texts == ["One.", "Two.", "Three", "four"]  # one batch, no tags
+    assert read_texts == ["One.", "Two.", "Three.", "four"]  # one batch, no tags
     hop = SR // 100  # loudness in 10 ms frames: where speech starts and stops
     n = len(out) // hop
     loud = np.sqrt(np.mean(out[:n * hop].reshape(n, hop) ** 2, axis=1)) > 0.01
@@ -148,3 +148,26 @@ def test_speed_slider(tmp_path):
     assert c.post("/api/history/h_000000000000/speed", json={"speed": 0.8}).status_code == 404
     j = c.post("/api/jobs", json={"text": text, "voice_id": "preset:Hải Đăng", "speed": 0.8}).json()
     assert abs(job_state(c, j["id"], "done")["entry"]["duration"] - a["duration"]) < 0.05
+
+
+def test_tag_inside_a_sentence_does_not_cut_it():
+    from voice_studio.dataset import Word
+    text = "They gave Iran [emphasis]a reactor[/emphasis], a small one. [slow]Then it ended.[/slow]"
+    u = prosody.utterances(prosody.parse(text))
+    assert [x["text"] for x in u] == ["They gave Iran a reactor, a small one.", "Then it ended."]
+    assert make_chunks(text + " " + text, 1)[0] == "They gave Iran [emphasis]a reactor[/emphasis], a small one."
+    # Titles and new paragraphs are not the middle of a sentence
+    assert len(prosody.utterances(prosody.parse("A title\n\n[slow]Then this.[/slow]"))) == 2
+
+    quiet = lambda s: np.zeros(int(s * SR), np.float32)
+    clip = np.concatenate([tone(1.0), quiet(0.05), tone(0.8), quiet(0.05), tone(1.0)])  # Iran | a reactor | a small one
+    heard = [Word(0, .3, " They"), Word(.3, .6, " gave"), Word(.6, .97, " Iran"), Word(1.0, 1.2, " a"),
+             Word(1.2, 1.8, " reactor,"), Word(1.85, 2.1, " a"), Word(2.1, 2.4, " small"), Word(2.4, 2.9, " one.")]
+    one = "They gave Iran [emphasis]a reactor[/emphasis], a small one."
+    out = prosody.render(one, lambda t, s: [clip], lambda: SR, align=lambda a, sr: heard)
+    assert abs(len(out) / SR - (2.05 + 0.85 / prosody.EMPH_RATE)) < 0.04  # only those words are slower: no gap
+    level = lambda a, b: np.max(np.abs(out[int(a * SR):int(b * SR)]))
+    assert level(0.1, 0.9) < 0.31 and level(1.2, 1.7) > 0.36 and level(2.2, 2.8) < 0.31
+    # Words not found in the audio, or no recogniser: the sentence as it was read
+    for align in (None, lambda a, sr: [], lambda a, sr: 1 / 0):
+        assert len(prosody.render(one, lambda t, s: [clip], lambda: SR, align=align)) == len(clip)

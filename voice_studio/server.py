@@ -466,7 +466,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
                   temperature=temperature)
         if prosody.has_tags(text):
             return prosody.render(text, lambda parts, styles: e.synthesize_parts(parts, styles=styles, **kw),
-                                  lambda: e.sample_rate, speed)
+                                  lambda: e.sample_rate, speed,
+                                  (lambda a, sr: ref_asr.align(a, sr, lang_of(text))) if ref_asr.available() else None)
         audio = e.synthesize(text, **kw)
         return prosody.stretch(audio, e.sample_rate, speed)
 
@@ -485,6 +486,8 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
             raise HTTPException(503, str(e))
         except ValueError as e:
             raise HTTPException(400, str(e))
+        finally:
+            ref_asr.unload()  # loaded only if a tag sat inside a sentence
         return save_take(text, body.voice_id, v["name"], e, audio, e.sample_rate, time.time() - t, body.speed)
 
     # ---------- long texts: background jobs, chunk by chunk, with progress ----------
@@ -514,7 +517,13 @@ def create_app(data_dir: Path, password: Optional[str] = None, engine: Optional[
         audio, sr = job.joined()
         job.entry = save_take(job.text, job.req.voice_id, v["name"], e, audio, sr, job.elapsed(), job.req.speed)
 
-    jobs.start(run_job)
+    def run_and_tidy(job: Job) -> None:
+        try:
+            run_job(job)
+        finally:
+            ref_asr.unload()  # loaded only if a tag sat inside a sentence
+
+    jobs.start(run_and_tidy)
 
     @app.post("/api/jobs", dependencies=[Depends(auth)])
     def create_job(body: JobRequest) -> dict:

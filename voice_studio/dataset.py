@@ -478,6 +478,18 @@ class Transcriber:
             finally:
                 self.unload()
 
+    def align(self, audio: np.ndarray, sr: int, language: Optional[str] = None) -> list[Word]:
+        """Words of a clip in memory with their timings. Keeps the model: call unload() after the last one.
+
+        Naming the language halves the time (7 s instead of 14 s a sentence on a laptop CPU)."""
+        n = int(len(audio) * 16_000 / sr)
+        a16 = np.interp(np.arange(n) * sr / 16_000, np.arange(len(audio)), audio).astype(np.float32)
+        with self._clip_lock:
+            self.load()
+            segs, _info = self.model.transcribe(a16, language=language, beam_size=1,
+                                                condition_on_previous_text=False, word_timestamps=True)
+            return [Word(w.start, w.end, w.word, w.probability) for s in segs for w in (s.words or [])]
+
     def clip_words(self, path: Path) -> list[Word]:
         """Words of a short reference clip with their timings (to cut it after a full sentence)."""
         from faster_whisper.audio import decode_audio
@@ -523,6 +535,9 @@ class FakeTranscriber(Transcriber):
 
     def transcribe_clip(self, path: Path) -> str:
         return "Lời mẫu nhận dạng tự động."
+
+    def align(self, audio: np.ndarray, sr: int, language: Optional[str] = None) -> list[Word]:
+        return []
 
     def clip_words(self, path: Path) -> list[Word]:
         return [Word(0.5 * i, 0.5 * i + 0.4, " " + w) for i, w in enumerate(self.transcribe_clip(path).split())]
